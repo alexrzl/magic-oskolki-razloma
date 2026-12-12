@@ -1,0 +1,6 @@
+# Сессии/инструменты
+.qwen/
+.playwright-mcp/
+
+# Node (если появится тулинг)
+node_modules/
