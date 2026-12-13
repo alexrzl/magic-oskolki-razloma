@@ -7,7 +7,7 @@
   var P = Magic.Palette;
 
   var TW = 64, TH = 32;          // ромб тайла
-  var WALL_EXTRUDE = 32;         // фиксированная высота стены (specs/tile-wall-cave.md)
+  var WALL_EXTRUDE = 48;         // фиксированная высота стены (specs/tile-wall-cave.md, v2 — см. decision-log)
   var HERO_LIGHT = 128;          // ~2 тайла
   var TORCH_LIGHT = 192;         // ~3 тайла (specs/prop-torch.md)
 
