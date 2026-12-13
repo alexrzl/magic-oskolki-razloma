@@ -1,4 +1,5 @@
-/* MAGIC M0 — оболочка браузера: ввод, цикл rAF, экран смерти/паузы, рестарт без перезагрузки. */
+/* MAGIC M1-01 — оболочка браузера: забег (хаб ↔ уровень ↔ запечатывание ↔ смерть ↔ победа),
+   ввод, цикл rAF, оверлеи. Поток состояний — Magic.Run; бой/симуляция — Magic.Sim. */
 (function (global) {
   var Magic = global.Magic = global.Magic || {};
   var P = Magic.Palette;
@@ -6,7 +7,8 @@
   function boot() {
     var canvas = document.getElementById('game');
     var render = Magic.Render.create(canvas);
-    var ui = { fps: 60, dt: 1 / 60, paused: false, overlay: null, deathShownAt: null };
+    var ui = { fps: 60, dt: 1 / 60, paused: false, overlay: null, deathShownAt: null,
+               portal: 1, sealed: 0, totalPortals: Magic.Run.CONFIG.totalPortals, hint: null };
     var seedPinned = null;
     try {
       var q = new URLSearchParams(global.location.search);
@@ -18,15 +20,17 @@
       return 'run-' + Date.now().toString(36) + '-' + Math.floor(Math.random() * 1e6).toString(36);
     }
 
-    var sim = null;
+    var run = null;
+    var lastScene = null;
     function startRun() {
-      sim = Magic.Sim.createRun(newSeed());
+      run = Magic.Run.create(newSeed());
+      lastScene = run.scene;
       ui.paused = false;
       ui.deathShownAt = null;
       ui.overlay = null;
     }
     startRun();
-    global.__magic = { get sim() { return sim; }, ui: ui, startRun: startRun, render: render };
+    global.__magic = { get run() { return run; }, ui: ui, startRun: startRun, render: render };
 
     // ---- ввод ----
     var keys = {};
@@ -44,15 +48,26 @@
       if (dx === 0 && dy === 0) return null;
       return [dx, dy];
     }
+    function interact() {
+      if (run.state === 'hub' && run.atHubPortal()) run.enterPortal();
+      else if (run.state === 'level' && run.atLevelEntry()) run.exitReverse();
+    }
     document.addEventListener('keydown', function (ev) {
       if (ev.code === 'Escape') {
-        if (sim.state === 'playing') { ui.paused = !ui.paused; ui.overlay = ui.paused ? 'pause' : null; }
+        if (run.state === 'hub' || run.state === 'level') { ui.paused = !ui.paused; }
         return;
       }
-      if (ev.code === 'Enter' && sim.state === 'dead') { startRun(); return; }
-      if (sim.state === 'dead' || ui.paused) return;
-      if (MOVE_KEYS[ev.code]) { keys[ev.code] = true; var d = currentMove(); if (d) sim.inputMove(d[0], d[1]); ev.preventDefault(); }
-      if (ev.code === 'Space') { sim.inputAttack(); ev.preventDefault(); }
+      if (ev.code === 'Enter') {
+        if (run.state === 'dead') { run.revive(); ui.deathShownAt = null; }
+        else if (run.state === 'victory') { startRun(); }
+        return;
+      }
+      if (run.state === 'dead' || run.state === 'victory' || ui.paused) return;
+      if (ev.code === 'KeyE') { interact(); return; }
+      var scene = run.scene;
+      if (!scene || scene.state !== 'playing') return;
+      if (MOVE_KEYS[ev.code]) { keys[ev.code] = true; var d = currentMove(); if (d) scene.inputMove(d[0], d[1]); ev.preventDefault(); }
+      if (ev.code === 'Space') { if (!scene.hub) scene.inputAttack(); ev.preventDefault(); }
       if (ev.code === 'Equal' || ev.code === 'Minus') {
         var c = render.getCam();
         c.zoom = Math.max(1, Math.min(2, c.zoom + (ev.code === 'Equal' ? 1 : -1)));
@@ -62,7 +77,7 @@
       if (MOVE_KEYS[ev.code]) {
         keys[ev.code] = false;
         var d = currentMove();
-        if (d) sim.inputMove(d[0], d[1]);
+        if (d && run.scene && run.scene.state === 'playing') run.scene.inputMove(d[0], d[1]);
       }
     });
     var mouse = { x: 0, y: 0 };
@@ -70,22 +85,28 @@
     canvas.addEventListener('mousedown', function (ev) {
       if (ev.button !== 0) return;
       if (ui.overlay === 'death') {
+        if (hitRestart(ev.clientX, ev.clientY)) { run.revive(); ui.deathShownAt = null; }
+        return;
+      }
+      if (ui.overlay === 'victory') {
         if (hitRestart(ev.clientX, ev.clientY)) startRun();
         return;
       }
       if (ui.overlay === 'pause') {
-        if (hitResume(ev.clientX, ev.clientY)) { ui.paused = false; ui.overlay = null; }
-        else if (hitMenu(ev.clientX, ev.clientY)) { startRun(); }
+        if (hitResume(ev.clientX, ev.clientY)) ui.paused = false;
+        else if (hitMenu(ev.clientX, ev.clientY)) startRun();
         return;
       }
-      if (sim.state !== 'playing') return;
+      var scene = run.scene;
+      if (!scene || scene.state !== 'playing') return;
+      if (scene.hub) return; // в хабе ЛКМ не атакует
       // направление удара — к курсору (снап на 4 стороны)
       var w = render.screenToWorld(ev.clientX, ev.clientY);
-      var pp = Magic.Sim.lerpPos(sim.player);
+      var pp = Magic.Sim.lerpPos(scene.player);
       var dx = w.x - pp.x, dy = w.y - pp.y;
-      if (Math.abs(dx) >= Math.abs(dy)) sim.inputMove(dx >= 0 ? 1 : -1, 0);
-      else sim.inputMove(0, dy >= 0 ? 1 : -1);
-      sim.inputAttack();
+      if (Math.abs(dx) >= Math.abs(dy)) scene.inputMove(dx >= 0 ? 1 : -1, 0);
+      else scene.inputMove(0, dy >= 0 ? 1 : -1);
+      scene.inputAttack();
     });
     canvas.addEventListener('contextmenu', function (ev) { ev.preventDefault(); });
 
@@ -107,6 +128,27 @@
     function hitResume(x, y) { return inRect(x, y, resumeRect()); }
     function hitMenu(x, y) { return inRect(x, y, menuRect()); }
 
+    function panel(ctx, title, subtitle, btnLabel) {
+      var t = global.performance.now() / 1000;
+      if (ui.deathShownAt === null) ui.deathShownAt = t;
+      var since = t - ui.deathShownAt;
+      var a = Math.min(0.6, since / 0.5);
+      ctx.fillStyle = 'rgba(11,10,8,' + a + ')';
+      ctx.fillRect(0, 0, W(), H());
+      if (since < 0.25) return false;
+      framePanel(ctx, panelRect(title));
+      var r = panelRect(title);
+      ctx.textAlign = 'center';
+      ctx.fillStyle = P.ui.text;
+      ctx.font = '28px "PT Serif","Times New Roman",serif';
+      ctx.fillText(title, r.x + r.w / 2, r.y + 48);
+      ctx.font = '14px "Inter",system-ui,sans-serif';
+      ctx.fillStyle = P.ui.textDim;
+      ctx.fillText(subtitle[0], r.x + r.w / 2, r.y + 78);
+      if (subtitle[1]) ctx.fillText(subtitle[1], r.x + r.w / 2, r.y + 98);
+      button(ctx, restartRect(), btnLabel, inRect(mouse.x, mouse.y, restartRect()));
+      return true;
+    }
     function framePanel(ctx, r) {
       ctx.fillStyle = 'rgba(20,17,13,0.95)';
       ctx.strokeStyle = P.ui.frame; ctx.lineWidth = 1;
@@ -133,26 +175,16 @@
       ctx.fillText(label, r.x + r.w / 2, r.y + r.h / 2 + 5);
     }
 
+    function runStatsLine() {
+      var mm = Math.floor(run.time / 60), ss = Math.floor(run.time % 60);
+      return 'Время: ' + mm + ':' + (ss < 10 ? '0' : '') + ss + '   Запечатано: ' + run.sealed + '/' + run.config.totalPortals;
+    }
     function drawDeathOverlay(ctx) {
-      var t = global.performance.now() / 1000;
-      if (ui.deathShownAt === null) ui.deathShownAt = t;
-      var since = t - ui.deathShownAt;
-      var a = Math.min(0.6, since / 0.5);           // затемнение кадра 0.5 с
-      ctx.fillStyle = 'rgba(11,10,8,' + a + ')';
-      ctx.fillRect(0, 0, W(), H());
-      if (since < 0.5) return;
-      framePanel(ctx, panelRect('death'));
-      var r = panelRect('death');
-      ctx.textAlign = 'center';
-      ctx.fillStyle = P.ui.text;
-      ctx.font = '28px "PT Serif","Times New Roman",serif';
-      ctx.fillText('Погиб', r.x + r.w / 2, r.y + 48);
-      ctx.font = '14px "Inter",system-ui,sans-serif';
-      ctx.fillStyle = P.ui.textDim;
-      var mm = Math.floor(sim.stats.elapsed / 60), ss = Math.floor(sim.stats.elapsed % 60);
-      ctx.fillText('Время: ' + mm + ':' + (ss < 10 ? '0' : '') + ss + '   Убито: ' + sim.stats.kills, r.x + r.w / 2, r.y + 78);
-      ctx.fillText('Возврат к порталу №1', r.x + r.w / 2, r.y + 98);
-      button(ctx, restartRect(), 'Начать сначала', inRect(mouse.x, mouse.y, restartRect()));
+      if (!panel(ctx, 'Погиб', [runStatsLine(), 'Возврат к порталу №1'], 'Продолжить забег')) return;
+    }
+    function drawVictoryOverlay(ctx) {
+      // экран победы — polish в M1-03; здесь минимум: состояние и событие
+      if (!panel(ctx, 'Разлом запечатан', [runStatsLine(), 'Порталов: 5 — забег засчитан'], 'Новый забег')) return;
     }
     function drawPauseOverlay(ctx) {
       ctx.fillStyle = 'rgba(11,10,8,0.6)';
@@ -174,14 +206,22 @@
       last = now;
       ui.dt = dt;
       ui.fps = ui.fps * 0.95 + (1 / Math.max(dt, 1e-4)) * 0.05;
-      if (!ui.paused && sim.state !== 'dead') sim.step(dt);
+      if (!ui.paused && run.state !== 'dead' && run.state !== 'victory') run.tick(dt);
+      ui.portal = run.portal;
+      ui.sealed = run.sealed;
+      ui.hint = null;
+      if (!ui.paused && run.state === 'hub' && run.atHubPortal()) ui.hint = 'E — войти в портал №' + run.portal;
+      if (!ui.paused && run.state === 'level' && run.atLevelEntry()) ui.hint = 'E — вернуться через обратный портал';
       var d = currentMove();
-      if (d && !ui.paused && sim.state === 'playing') sim.inputMove(d[0], d[1]);
-      ui.overlay = sim.state === 'dead' ? 'death' : (ui.paused ? 'pause' : null);
-      render.drawFrame(sim, ui);
+      if (d && !ui.paused && run.scene && run.scene.state === 'playing') run.scene.inputMove(d[0], d[1]);
+      if (run.scene) lastScene = run.scene;
+      ui.overlay = run.state === 'dead' ? 'death'
+        : (run.state === 'victory' ? 'victory' : (ui.paused ? 'pause' : null));
+      render.drawFrame(lastScene, ui);
       // панели поверх (после HUD; трансформ уже DPR-масштабирован из drawFrame)
       var ctx = canvas.getContext('2d');
       if (ui.overlay === 'death') drawDeathOverlay(ctx);
+      else if (ui.overlay === 'victory') drawVictoryOverlay(ctx);
       else if (ui.overlay === 'pause') drawPauseOverlay(ctx);
       global.requestAnimationFrame(loop);
     }
@@ -200,7 +240,7 @@
         ctx.font = '12px "Inter",system-ui,sans-serif';
         ctx.textAlign = 'right';
         ctx.fillStyle = P.ui.textDim;
-        ctx.fillText('WASD/стрелки — движение · ЛКМ/Space — атака · Esc — пауза', W() - 14, H() - 14);
+        ctx.fillText('WASD — движение · E — портал · ЛКМ/Space — атака · Esc — пауза', W() - 14, H() - 14);
       }
       global.requestAnimationFrame(hintLoop);
     })();
