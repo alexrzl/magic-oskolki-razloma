@@ -859,6 +859,17 @@
         if (m.tiles[cy * m.w + cx] !== Magic.ProcGen.WALL) continue;
         if (inCubeHull(mx, my, cx, cy)) return { x: cx, y: cy };
       }
+      // приподнятая графика факела (основание +24 px, пламя до ~40 px): клик по ней
+      // должен попадать в клетку факела (препятствие), а не в пол позади него
+      if (m.torches) {
+        for (var j = 0; j < m.torches.length; j++) {
+          var tc = m.torches[j];
+          if (tc.x < tx || tc.y < ty || (tc.x - tx) + (tc.y - ty) > 2) continue;
+          var c = tileScreen(tc.x, tc.y), z = cam.zoom;
+          var ddx = mx - c.sx, ddy = my - c.sy;
+          if (Math.abs(ddx) <= 14 * z && ddy >= -40 * z && ddy <= 8 * z) return { x: tc.x, y: tc.y };
+        }
+      }
       return { x: tx, y: ty };
     }
 
