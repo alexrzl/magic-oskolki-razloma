@@ -272,5 +272,26 @@ function sealCurrentPortal(run) {
   check('blocked детерминирован по сидy', okDet);
 })();
 
+// ---------- 9. Вход в портал: подсказка/E с соседней клетки, автовход на клетке портала ----------
+(function () {
+  var run = Run.create('portal-ux-1');
+  var hub = run.hub, g = hub.map.goal;
+  // соседняя клетка (манхэттен 1) — atHubPortal true, вход по E возможен
+  place(hub, g.x - 1, g.y);
+  var nearOk = run.atHubPortal();
+  var enterFromNear = run.enterPortal();
+  check('портал: соседняя клетка даёт подсказку/E и вход', nearOk && enterFromNear && run.state === 'level');
+  // две клетки — не у портала
+  var run2 = Run.create('portal-ux-2');
+  place(run2.hub, run2.hub.map.goal.x - 2, run2.hub.map.goal.y);
+  check('портал: на 2 клетки подсказки нет', !run2.atHubPortal());
+  // встал на клетку портала — автовход при tick
+  var run3 = Run.create('portal-ux-3');
+  place(run3.hub, run3.hub.map.goal.x, run3.hub.map.goal.y);
+  run3.hub.player.moveT = 1;
+  run3.tick(1 / 60);
+  check('портал: встал на клетку — автовход', run3.state === 'level');
+})();
+
 console.log(failures === 0 ? '\nALL RUN CHECKS PASSED' : '\nFAILURES: ' + failures);
 process.exit(failures === 0 ? 0 : 1);

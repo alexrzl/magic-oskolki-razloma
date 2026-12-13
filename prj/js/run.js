@@ -49,7 +49,7 @@
 
     run.atHubPortal = function () {
       var p = run.hub.player, g = run.hub.map.goal;
-      return p.x === g.x && p.y === g.y;
+      return Math.abs(p.x - g.x) + Math.abs(p.y - g.y) <= 1;
     };
     run.atLevelEntry = function () {
       if (!run.level) return false;
@@ -115,6 +115,11 @@
       run.time += dt;
       if (!run.scene) return;
       run.scene.step(dt);
+      if (run.state === 'hub') {
+        // встал на клетку портала — вход автоматически (спека fx-portal-active)
+        var hp = run.hub.player, hg = run.hub.map.goal;
+        if (hp.x === hg.x && hp.y === hg.y && hp.moveT >= 1) { run.enterPortal(); return; }
+      }
       if (run.state === 'level' && run.level) {
         if (run.level.state === 'sealed') finishSeal();
         else if (run.level.state === 'dead') {
