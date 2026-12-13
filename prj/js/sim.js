@@ -359,7 +359,7 @@
       p.hp = 0;
       p.state = 'dying'; p.dyingT = 0;
       sim.state = 'dying';
-      sim.log('playerDied', { portal: 1 });
+      sim.log('playerDied');
     }
   }
 

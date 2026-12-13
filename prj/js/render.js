@@ -90,7 +90,8 @@
         var prog = Math.min(1, c.telegraph.t / c.telegraph.dur);
         ctx.save();
         ctx.translate(cpr.sx, cpr.sy);
-        var rr = (TW / 2) * (0.6 + 1.9 * prog);
+        // кольцо растёт до реального радиуса волны (telegraph.radius в тайлах)
+        var rr = (TW / 2) * c.telegraph.radius * (0.25 + 0.75 * prog);
         ctx.globalAlpha = 0.20 + 0.45 * prog;
         ctx.strokeStyle = P.blood.bright;
         ctx.lineWidth = 3;
