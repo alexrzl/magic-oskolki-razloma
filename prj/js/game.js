@@ -99,13 +99,14 @@
       }
       var scene = run.scene;
       if (!scene || scene.state !== 'playing') return;
-      if (scene.hub) return; // в хабе ЛКМ не атакует
-      // направление удара — к курсору (снап на 4 стороны)
+      // направление — к курсору (снап на 4 стороны); в хабе клик = шаг, без атаки
       var w = render.screenToWorld(ev.clientX, ev.clientY);
       var pp = Magic.Sim.lerpPos(scene.player);
       var dx = w.x - pp.x, dy = w.y - pp.y;
+      if (Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5) return; // клик по себе — без действия
       if (Math.abs(dx) >= Math.abs(dy)) scene.inputMove(dx >= 0 ? 1 : -1, 0);
       else scene.inputMove(0, dy >= 0 ? 1 : -1);
+      if (scene.hub) return;
       scene.inputAttack();
     });
     canvas.addEventListener('contextmenu', function (ev) { ev.preventDefault(); });
