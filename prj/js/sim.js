@@ -24,6 +24,28 @@
       recover: 0.9,
       damage: 15
     },
+    // Каменный страж — элита у Ядра (docs/02-content.md). Черновые числа (OQ-3).
+    guardian: {
+      hp: 160,
+      speed: 1.2,
+      aggroRadius: 8,
+      windup: 0.7,
+      strike: 0.15,
+      recover: 1.0,
+      damage: 20
+    },
+    // Ядро разлома: телеграфируемая волна вблизи (docs/03-procgen.md). Черновые числа.
+    core: {
+      hp: 200,
+      aggroRadius: 3.5,    // тайлов — «вблизи»
+      windup: 0.9,         // телеграф волны
+      wave: 0.25,          // длительность раскрытия волны
+      waveRadius: 3.0,     // радиус поражения волны (евклидов, от центра Ядра)
+      damage: 25,
+      cooldown: 1.8,
+      death: 1.2           // анимация гибели/разрушения
+    },
+    sealing: { duration: 2.2 },
     death: { anim: 0.6, fade: 0.5 },
     repath: 0.4
   };
@@ -31,17 +53,22 @@
   function dist2(ax, ay, bx, by) { var dx = ax - bx, dy = ay - by; return dx * dx + dy * dy; }
 
   function createRun(seed, opts) {
-    var map = Magic.ProcGen.generate(seed, opts && opts.procgenOpts);
+    opts = opts || {};
+    var map = opts.map || Magic.ProcGen.generate(seed, opts.procgenOpts);
+    var withCore = !opts.noCore && !!map.core;
     var sim = {
-      seed: map.seed,
+      seed: String(opts.map ? (opts.seedLabel || map.seed) : map.seed),
       map: map,
+      hub: !!opts.hub,
       balance: BALANCE,
       time: 0,
-      state: 'playing',       // playing | dying | dead
+      state: 'playing',       // playing | dying | dead | sealing | sealed
+      sealingT: 0,
       events: [],
       stats: { kills: 0, elapsed: 0 },
       player: null,
       enemies: [],
+      core: null,
       nextId: 1
     };
 
@@ -51,7 +78,7 @@
       fromX: map.entry.x, fromY: map.entry.y,
       moveT: 1, moveDur: 0,
       dir: [0, 1],            // юг по умолчанию
-      hp: BALANCE.player.hp,
+      hp: (typeof opts.hp === 'number') ? opts.hp : BALANCE.player.hp,
       state: 'idle',          // idle|walk|attack|hurt|dead
       animT: 0,
       attackCd: 0,
@@ -65,6 +92,7 @@
       var sp = map.enemySpawns[i];
       sim.enemies.push({
         id: sim.nextId++,
+        kind: 'ratnik',
         x: sp.x, y: sp.y,
         fromX: sp.x, fromY: sp.y,
         moveT: 1, moveDur: 0,
@@ -77,6 +105,39 @@
         hurtFlash: 0,
         dyingT: 0
       });
+    }
+
+    // Каменный страж — всегда у Ядра (после ратников, чтобы не сдвигать индексы M0-тестов)
+    if (withCore && map.guardianSpawn) {
+      var gs = map.guardianSpawn;
+      sim.enemies.push({
+        id: sim.nextId++,
+        kind: 'guardian',
+        x: gs.x, y: gs.y,
+        fromX: gs.x, fromY: gs.y,
+        moveT: 1, moveDur: 0,
+        dir: [0, -1],
+        hp: BALANCE.guardian.hp,
+        state: 'idle',
+        animT: 0, stateT: 0,
+        path: null, repathT: 0,
+        telegraph: null,
+        hurtFlash: 0,
+        dyingT: 0
+      });
+    }
+
+    // Ядро разлома — уничтожаемый объект с телеграфируемой волной
+    if (withCore) {
+      sim.core = {
+        id: sim.nextId++,
+        x: map.core.x, y: map.core.y,
+        hp: BALANCE.core.hp,
+        state: 'idle',        // idle|windup|wave|cooldown|dying|dead
+        stateT: 0,
+        telegraph: null,      // {t, dur, radius} — кольцо волны
+        hurtFlash: 0
+      };
     }
 
     sim.log = function (type, data) {
@@ -100,6 +161,7 @@
 
     sim.tileFree = function (x, y, exceptEnt) {
       if (!Magic.ProcGen.isWalkable(map, x, y)) return false;
+      if (sim.core && sim.core.state !== 'dead' && sim.core.x === x && sim.core.y === y) return false;
       var p = sim.player;
       if (!(p.state === 'dead') && p.x === x && p.y === y) return false;
       for (var i = 0; i < sim.enemies.length; i++) {
@@ -114,8 +176,19 @@
       if (dt > 0.1) dt = 0.1;
       sim.time += dt;
       if (sim.state !== 'dead') sim.stats.elapsed = sim.time;
+      if (sim.state === 'sealing' || sim.state === 'sealed') {
+        // запечатывание: бой заморожен, Ядро разрушается, обратный портал закрыт
+        sim.sealingT += dt;
+        if (sim.core && sim.core.state === 'dying') {
+          sim.core.stateT += dt;
+          if (sim.core.stateT >= BALANCE.core.death) sim.core.state = 'dead';
+        }
+        if (sim.state === 'sealing' && sim.sealingT >= BALANCE.sealing.duration) sim.state = 'sealed';
+        return;
+      }
       stepPlayer(sim, dt);
       for (var i = 0; i < sim.enemies.length; i++) stepEnemy(sim, sim.enemies[i], dt);
+      if (sim.core) stepCore(sim, dt);
       if (sim.state === 'dying') {
         sim.player.dyingT += dt;
         if (sim.player.dyingT >= BALANCE.death.anim) sim.state = 'dead';
@@ -200,6 +273,68 @@
       var dot = (dx * p.dir[0] + dy * p.dir[1]) / d;
       if (dot >= B.arcCos) hitEnemy(sim, e);
     }
+    var c = sim.core;
+    if (c && (c.state === 'idle' || c.state === 'windup' || c.state === 'wave' || c.state === 'cooldown')) {
+      var cdx = c.x - p.x, cdy = c.y - p.y;
+      var cd = Math.sqrt(dist2(c.x, c.y, p.x, p.y));
+      if (cd <= B.range) {
+        var cdot = cd === 0 ? 1 : (cdx * p.dir[0] + cdy * p.dir[1]) / cd;
+        if (cdot >= B.arcCos) hitCore(sim, B.damage);
+      }
+    }
+  }
+
+  function hitCore(sim, amount) {
+    var c = sim.core;
+    c.hp -= amount;
+    c.hurtFlash = 0.15;
+    sim.log('coreHit', { id: c.id, hp: c.hp });
+    if (c.hp <= 0 && c.state !== 'dying' && c.state !== 'dead') {
+      c.hp = 0;
+      c.state = 'dying'; c.stateT = 0; c.telegraph = null;
+      sim.state = 'sealing';
+      sim.sealingT = 0;
+      sim.log('coreDestroyed', { id: c.id });
+    }
+  }
+
+  function stepCore(sim, dt) {
+    var c = sim.core, B = BALANCE.core, p = sim.player;
+    c.hurtFlash = Math.max(0, c.hurtFlash - dt);
+    if (c.state === 'dead') return;
+    if (c.state === 'dying') return; // переход в sealing обрабатывает sim.step
+    var heroAlive = p.state !== 'dead' && p.state !== 'dying';
+    var d = Math.sqrt(dist2(c.x, c.y, p.x, p.y));
+
+    if (c.state === 'idle') {
+      c.stateT += dt;
+      if (heroAlive && d <= B.aggroRadius) {
+        c.state = 'windup'; c.stateT = 0;
+        c.telegraph = { t: 0, dur: B.windup, radius: B.waveRadius };
+        sim.log('coreWindup', { id: c.id, dist: d });
+      }
+      return;
+    }
+    if (c.state === 'windup') {
+      c.stateT += dt;
+      if (c.telegraph) c.telegraph.t = c.stateT;
+      if (c.stateT >= B.windup) {
+        c.state = 'wave'; c.stateT = 0;
+        sim.log('coreWave', { id: c.id, radius: B.waveRadius });
+        if (heroAlive && d <= B.waveRadius) applyDamageToPlayer(sim, B.damage);
+      }
+      return;
+    }
+    if (c.state === 'wave') {
+      c.stateT += dt;
+      if (c.stateT >= B.wave) { c.state = 'cooldown'; c.stateT = 0; c.telegraph = null; }
+      return;
+    }
+    if (c.state === 'cooldown') {
+      c.stateT += dt;
+      if (c.stateT >= B.cooldown) { c.state = 'idle'; c.stateT = 0; }
+      return;
+    }
   }
 
   function hitEnemy(sim, e) {
@@ -215,6 +350,7 @@
 
   function applyDamageToPlayer(sim, amount) {
     var p = sim.player;
+    if (sim.state !== 'playing') return;
     if (p.state === 'dying' || p.state === 'dead') return;
     p.hp -= amount;
     p.hurtFlash = 0.2;
@@ -228,7 +364,7 @@
   }
 
   function stepEnemy(sim, e, dt) {
-    var B = BALANCE.ratnik, p = sim.player;
+    var B = (e.kind === 'guardian') ? BALANCE.guardian : BALANCE.ratnik, p = sim.player;
     e.hurtFlash = Math.max(0, e.hurtFlash - dt);
 
     if (e.state === 'dead') return;

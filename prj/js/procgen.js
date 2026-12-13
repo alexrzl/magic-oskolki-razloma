@@ -207,6 +207,10 @@
     // не спавним врагов на входе
     enemies = enemies.filter(function (e) { return dist[idx(w, e.x, e.y)] >= 4; });
 
+    // Каменный страж (docs/02-content.md): элита у Ядра, всегда присутствует.
+    // Ищем свободную проходимую клетку в окрестности Ядра (8-соседи, затем радиус 2).
+    var guardian = findGuardianCell(t, w, h, goal, enemies);
+
     return {
       seed: String(seed),
       seedU32: baseU32,
@@ -214,10 +218,75 @@
       tiles: t,
       entry: entry,
       goal: goal,
+      core: { x: goal.x, y: goal.y },
+      guardianSpawn: guardian,
       maxDist: maxDist,
       torches: torches,
       decor: decor,
       enemySpawns: enemies,
+      floorCells: floorCells
+    };
+  }
+
+  var ORTHO = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+  var DIAG = [[1, 1], [1, -1], [-1, 1], [-1, -1]];
+  var RING2 = [[2, 0], [-2, 0], [0, 2], [0, -2], [2, 2], [2, -2], [-2, 2], [-2, -2]];
+
+  function findGuardianCell(t, w, h, goal, taken) {
+    var rings = [ORTHO, DIAG, RING2];
+    for (var r = 0; r < rings.length; r++) {
+      for (var i = 0; i < rings[r].length; i++) {
+        var cx = goal.x + rings[r][i][0], cy = goal.y + rings[r][i][1];
+        if (cx < 0 || cy < 0 || cx >= w || cy >= h) continue;
+        if (t[idx(w, cx, cy)] !== FLOOR) continue;
+        var clash = false;
+        for (var k = 0; k < taken.length; k++) {
+          if (taken[k].x === cx && taken[k].y === cy) { clash = true; break; }
+        }
+        if (!clash) return { x: cx, y: cy };
+      }
+    }
+    return { x: goal.x, y: goal.y };
+  }
+
+  // Междумирье — минимальный хаб (docs/01-gdd.md, шаг 1 кор-петли).
+  // Фиксированная детерминированная комната: портал (goal) в глубине, герой у входа.
+  function generateHub(seed) {
+    var w = 25, h = 17;
+    var tiles = new Array(w * h).fill(FLOOR);
+    for (var y = 0; y < h; y++) {
+      for (var x = 0; x < w; x++) {
+        if (x === 0 || y === 0 || x === w - 1 || y === h - 1) tiles[idx(w, x, y)] = WALL;
+      }
+    }
+    // колонны-пилоны
+    var pillars = [[8, 5], [12, 5], [16, 5], [8, 11], [12, 11], [16, 11]];
+    for (var i = 0; i < pillars.length; i++) tiles[idx(w, pillars[i][0], pillars[i][1])] = WALL;
+
+    var floorCells = [];
+    for (var y2 = 1; y2 < h - 1; y2++) {
+      for (var x2 = 1; x2 < w - 1; x2++) {
+        if (tiles[idx(w, x2, y2)] === FLOOR) floorCells.push({ x: x2, y: y2 });
+      }
+    }
+    var entry = { x: 4, y: 8 };
+    var goal = { x: 20, y: 8 };
+    var torchCells = [[6, 5], [6, 11], [18, 5], [18, 11], [12, 8]];
+    var torches = torchCells.map(function (c) { return { x: c[0], y: c[1] }; });
+
+    return {
+      seed: String(seed),
+      seedU32: RNG.seedToU32(seed),
+      w: w, h: h,
+      tiles: tiles,
+      entry: entry,
+      goal: goal,
+      core: null,
+      guardianSpawn: null,
+      maxDist: Math.abs(goal.x - entry.x) + Math.abs(goal.y - entry.y),
+      torches: torches,
+      decor: [],
+      enemySpawns: [],
       floorCells: floorCells
     };
   }
@@ -268,12 +337,14 @@
     s += '|' + map.torches.map(function (c) { return c.x + ':' + c.y; }).join(',');
     s += '|' + map.decor.map(function (c) { return c.x + ':' + c.y + ':' + c.type; }).join(',');
     s += '|' + map.enemySpawns.map(function (c) { return c.x + ':' + c.y; }).join(',');
+    if (map.guardianSpawn) s += '|g' + map.guardianSpawn.x + ':' + map.guardianSpawn.y;
     return s;
   }
 
   Magic.ProcGen = {
     WALL: WALL, FLOOR: FLOOR, DIRS4: DIRS4,
     generate: generate,
+    generateHub: generateHub,
     bfs: bfs,
     isWalkable: isWalkable,
     bfsPath: bfsPath,

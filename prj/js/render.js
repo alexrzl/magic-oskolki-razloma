@@ -83,6 +83,27 @@
 
     // ---- слой 3: наземные маски телеграфов (specs/fx-attack-telegraph.md) ----
     function drawTelegraphs(sim, t) {
+      // волна Ядра: расширяющееся кольцо-предупреждение (docs/03-procgen.md)
+      var c = sim.core;
+      if (c && c.telegraph && (c.state === 'windup' || c.state === 'wave')) {
+        var cpr = project(c.x, c.y);
+        var prog = Math.min(1, c.telegraph.t / c.telegraph.dur);
+        ctx.save();
+        ctx.translate(cpr.sx, cpr.sy);
+        var rr = (TW / 2) * (0.6 + 1.9 * prog);
+        ctx.globalAlpha = 0.20 + 0.45 * prog;
+        ctx.strokeStyle = P.blood.bright;
+        ctx.lineWidth = 3;
+        ctx.beginPath(); ctx.ellipse(0, 0, rr, rr * 0.5, 0, 0, Math.PI * 2); ctx.stroke();
+        ctx.globalAlpha = 0.12 + 0.18 * prog;
+        ctx.fillStyle = P.blood.base;
+        ctx.beginPath(); ctx.ellipse(0, 0, rr, rr * 0.5, 0, 0, Math.PI * 2); ctx.fill();
+        ctx.globalAlpha = 0.25;
+        ctx.fillStyle = P.portal.bright;
+        ctx.beginPath(); ctx.ellipse(0, 0, rr * 0.6, rr * 0.3, 0, 0, Math.PI * 2); ctx.fill();
+        ctx.restore();
+        ctx.globalAlpha = 1;
+      }
       for (var i = 0; i < sim.enemies.length; i++) {
         var e = sim.enemies[i];
         if (!e.telegraph || e.state === 'dead') continue;
@@ -115,7 +136,7 @@
     }
 
     // ---- слой 4: стены / декор / сущности, сортировка y+x ----
-    function drawBlocks(sim) {
+    function drawBlocks(sim, ui) {
       var m = sim.map;
       var items = [];
       for (var y = 0; y < m.h; y++) {
@@ -143,10 +164,11 @@
         var tc = m.torches[i];
         items.push({ depth: tc.x + tc.y + 0.3, kind: 'torch', obj: tc, pr: project(tc.x, tc.y) });
       }
-      // цель (Ядро-маркер)
-      items.push({ depth: m.goal.x + m.goal.y + 0.4, kind: 'goal', pr: project(m.goal.x, m.goal.y) });
-      // вход (обратный портал)
-      items.push({ depth: m.entry.x + m.entry.y + 0.4, kind: 'entry', pr: project(m.entry.x, m.entry.y) });
+      // цель: Ядро разлома на уровне / портал №N в Междумирье
+      if (sim.core) items.push({ depth: sim.core.x + sim.core.y + 0.4, kind: 'core', pr: project(sim.core.x, sim.core.y) });
+      else items.push({ depth: m.goal.x + m.goal.y + 0.4, kind: 'goal', pr: project(m.goal.x, m.goal.y) });
+      // вход (обратный портал) — только на уровне
+      if (!sim.hub) items.push({ depth: m.entry.x + m.entry.y + 0.4, kind: 'entry', pr: project(m.entry.x, m.entry.y) });
       // враги
       for (var i = 0; i < sim.enemies.length; i++) {
         var e = sim.enemies[i];
@@ -165,8 +187,10 @@
         if (it.kind === 'wall') drawWall(it.x, it.y, it.pr);
         else if (it.kind === 'decor') drawDecor(it.obj, it.pr);
         else if (it.kind === 'torch') drawTorch(it.pr, sim.time, it.obj.x * 7 + it.obj.y * 13);
-        else if (it.kind === 'goal') drawGoal(it.pr, sim.time);
+        else if (it.kind === 'core') drawCore(it.pr, sim, sim.time);
+        else if (it.kind === 'goal') drawGoal(it.pr, sim.time, ui && ui.portal ? ui.portal : 0);
         else if (it.kind === 'entry') drawEntry(it.pr, sim.time);
+        else if (it.kind === 'enemy' && it.obj.kind === 'guardian') drawGuardian(it.obj, it.pr, sim.time);
         else if (it.kind === 'enemy') drawRatnik(it.obj, it.pr, sim.time);
         else if (it.kind === 'hero') drawHero(it.obj, it.pr, sim.time);
       }
@@ -261,14 +285,14 @@
       ctx.closePath(); ctx.fill();
     }
 
-    function drawGoal(pr, t) {
-      // Ядро-маркер: осколок разлома, семейство «портал»
+    function drawGoal(pr, t, portalNum) {
+      // Междумирье: портал №N (семейство «портал»); на уровне — маркер цели вне core-ветки
       var pulse = 1 + 0.06 * Math.sin(t * 3.2);
       ctx.save();
-      ctx.translate(pr.sx, pr.sy - 26);
+      ctx.translate(pr.sx, pr.sy - (portalNum ? 30 : 26));
       ctx.scale(pulse, pulse);
       ctx.fillStyle = P.portal.deep;
-      diamond(ctx, 0, 22, 40, 16); ctx.fill();       // основание-ореол
+      diamond(ctx, 0, 26, portalNum ? 52 : 40, portalNum ? 22 : 16); ctx.fill(); // основание-ореол
       ctx.fillStyle = P.portal.base;
       poly([[0, -26], [12, -4], [4, 20], [-10, 14], [-14, -8]]);
       ctx.fill();
@@ -276,7 +300,116 @@
       poly([[0, -22], [8, -4], [2, 14], [-7, 9], [-9, -7]]);
       ctx.fill();
       ctx.restore();
+      if (portalNum) {
+        ctx.fillStyle = P.ui.text;
+        ctx.font = '16px "PT Serif","Times New Roman",serif';
+        ctx.textAlign = 'center';
+        ctx.fillText('Портал №' + portalNum, pr.sx, pr.sy + 34);
+      }
+      ctx.globalAlpha = 1;
     }
+
+    function drawCore(pr, sim, t) {
+      // Ядро разлома: осколок семейства «портал», полоса HP, гибель при запечатывании
+      var c = sim.core, B = Magic.Sim.BALANCE.core;
+      var dying = (c.state === 'dying' || c.state === 'dead');
+      var pulse = dying ? 1 : 1 + 0.08 * Math.sin(t * 4.1);
+      var alpha = c.state === 'dead' ? 0 : (dying ? Math.max(0, 1 - c.stateT / B.death) : 1);
+      if (alpha <= 0) return;
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      ctx.translate(pr.sx, pr.sy - 30);
+      ctx.scale(pulse, pulse);
+      if (dying) ctx.scale(1 + c.stateT * 0.5, 1 + c.stateT * 0.5);
+      ctx.fillStyle = P.portal.deep;
+      diamond(ctx, 0, 26, 44, 18); ctx.fill();
+      ctx.fillStyle = P.portal.base;
+      poly([[0, -30], [14, -6], [6, 22], [-12, 16], [-16, -10]]);
+      ctx.fill();
+      ctx.fillStyle = P.portal.bright;
+      poly([[0, -25], [9, -5], [3, 16], [-8, 11], [-11, -8]]);
+      ctx.fill();
+      if (c.hurtFlash > 0) {
+        ctx.globalAlpha = alpha * Math.min(1, c.hurtFlash * 5);
+        ctx.fillStyle = P.ui.text;
+        poly([[0, -30], [14, -6], [6, 22], [-12, 16], [-16, -10]]);
+        ctx.fill();
+        ctx.globalAlpha = alpha;
+      }
+      ctx.restore();
+      if (!dying && c.hp < B.hp) {
+        var bw = 40, frac = Math.max(0, c.hp / B.hp);
+        ctx.fillStyle = P.ui.panel;
+        ctx.fillRect(pr.sx - bw / 2, pr.sy - 66, bw, 4);
+        ctx.fillStyle = P.portal.bright;
+        ctx.fillRect(pr.sx - bw / 2, pr.sy - 66, bw * frac, 4);
+        ctx.strokeStyle = P.ui.frame; ctx.lineWidth = 1;
+        ctx.strokeRect(pr.sx - bw / 2, pr.sy - 66, bw, 4);
+      }
+      ctx.globalAlpha = 1;
+    }
+
+    // ---- Каменный страж: плейсхолдер — камень/умбра с янтарной подсветкой ----
+    function drawGuardian(e, pr, t) {
+      var S = P.umbra, A = P.amber;
+      ctx.save();
+      ctx.translate(pr.sx, pr.sy);
+      if (e.state === 'dying') {
+        var k = Math.min(1, e.dyingT / 0.6);
+        ctx.globalAlpha = Math.max(0, 1 - Math.max(0, e.dyingT - 0.6) / 0.4);
+        ctx.rotate(k * 0.9);
+        ctx.translate(0, k * 10);
+      }
+      var flip = (e.dir[0] === -1) ? -1 : 1;
+      ctx.scale(flip, 1);
+      var bob = (e.state === 'pursue') ? Math.abs(Math.sin(t * 8 + e.id)) * -2 : Math.sin(t * 2 + e.id) * 1;
+      shadowOval(0, 0, 20, 9);
+      // ноги-колонны
+      ctx.fillStyle = S.wallSide;
+      ctx.fillRect(-11, -20, 8, 20);
+      ctx.fillRect(3, -20, 8, 20);
+      // каменный корпус (монолит)
+      ctx.fillStyle = S.wallTop;
+      poly([[-14, -52], [14, -52], [17, -20], [-17, -20]]);
+      ctx.fill();
+      ctx.fillStyle = S.wallSide;
+      poly([[6, -52], [14, -52], [17, -20], [6, -20]]);
+      ctx.fill();
+      // трещины-прожилки
+      ctx.strokeStyle = S.floorCrack; ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(-8, -46); ctx.lineTo(-2, -34); ctx.lineTo(-7, -24);
+      ctx.moveTo(6, -44); ctx.lineTo(10, -30);
+      ctx.stroke();
+      // голова-валун
+      ctx.fillStyle = S.wallTop;
+      circle(0, -58 + bob, 9);
+      ctx.fillStyle = S.wallEdge;
+      ctx.beginPath(); ctx.arc(0, -60 + bob, 9, Math.PI * 1.15, Math.PI * 1.85); ctx.fill();
+      // янтарные глаза (подсветка — specs: янтарная подсветка у свечения)
+      var eyeBoost = (e.state === 'windup' || e.state === 'strike') ? 1 : 0.7;
+      ctx.globalAlpha = eyeBoost;
+      ctx.fillStyle = A.core;
+      ctx.fillRect(-5, -59 + bob, 3, 2.5);
+      ctx.fillRect(3, -59 + bob, 3, 2.5);
+      ctx.globalAlpha = 1;
+      // кулаки
+      ctx.fillStyle = S.wallSide;
+      ctx.fillRect(-22, -38, 9, 14);
+      ctx.fillRect(14, -38, 9, 14);
+      ctx.strokeStyle = S.wallEdge; ctx.lineWidth = 1;
+      ctx.strokeRect(-22, -38, 9, 14);
+      ctx.strokeRect(14, -38, 9, 14);
+      if (e.hurtFlash > 0) {
+        ctx.globalAlpha = Math.min(1, e.hurtFlash * 5);
+        ctx.fillStyle = P.ui.text;
+        poly([[-14, -64], [14, -64], [17, -20], [-17, -20]]);
+        ctx.fill();
+        ctx.globalAlpha = 1;
+      }
+      ctx.restore();
+    }
+
     function drawEntry(pr, t) {
       // обратный портал у входа
       var pulse = 0.8 + 0.2 * Math.sin(t * 2.1);
@@ -507,8 +640,19 @@
         var pr = project(tc.x, tc.y);
         radial(pr.sx, pr.sy - 28, 46, P.amber.flame, 0.30 + 0.05 * Math.sin(sim.time * 6 + i * 2.3));
       }
-      var g = project(m.goal.x, m.goal.y);
-      radial(g.sx, g.sy - 24, 54, P.portal.bright, 0.25 + 0.08 * Math.sin(sim.time * 3.2));
+      var gsrc = sim.core || m.goal;
+      if (gsrc.state !== 'dead') {
+        var g = project(gsrc.x, gsrc.y);
+        radial(g.sx, g.sy - 26, 54, P.portal.bright, 0.25 + 0.08 * Math.sin(sim.time * 3.2));
+      }
+      // янтарная подсветка стража
+      for (var gi = 0; gi < sim.enemies.length; gi++) {
+        var ge = sim.enemies[gi];
+        if (ge.kind !== 'guardian' || ge.state === 'dead' || ge.state === 'dying') continue;
+        var glp = Magic.Sim.lerpPos(ge);
+        var gpr = project(glp.x, glp.y);
+        radial(gpr.sx, gpr.sy - 50, 26, P.amber.flame, 0.18 + 0.06 * Math.sin(sim.time * 5 + ge.id));
+      }
       for (var i = 0; i < sim.enemies.length; i++) {
         var e = sim.enemies[i];
         if (e.state === 'dead' || e.state === 'dying') continue;
@@ -607,7 +751,7 @@
       // 3 телеграфы
       drawTelegraphs(sim, sim.time);
       // 4 блоки/сущности
-      drawBlocks(sim);
+      drawBlocks(sim, ui);
       // 5 свечение
       drawGlow(sim);
       ctx.restore();
@@ -622,11 +766,26 @@
     // ---- HUD (docs/art/layout-m0.md) ----
     function drawHud(sim, ui) {
       ctx.textBaseline = 'alphabetic';
-      // отладочная строка: портал, сид, fps
+      // отладочная строка: сцена, портал, сид, fps
       ctx.font = '12px "Inter","IBM Plex Sans",system-ui,sans-serif';
       ctx.fillStyle = P.ui.textDim;
       ctx.textAlign = 'left';
-      ctx.fillText('Портал №1 · сид ' + sim.seed + ' · ' + Math.round(ui.fps) + ' fps', 12, 20);
+      var scene = sim.hub ? 'Междумирье' : 'Портал №' + (ui.portal || 1);
+      var sealTxt = ' · запечатано ' + (ui.sealed || 0) + '/' + ((ui.totalPortals || 5));
+      ctx.fillText(scene + sealTxt + ' · ' + Math.round(ui.fps) + ' fps', 12, 20);
+      // подсказка взаимодействия
+      if (ui.hint) {
+        ctx.textAlign = 'center';
+        ctx.font = '14px "Inter",system-ui,sans-serif';
+        ctx.fillStyle = P.ui.text;
+        ctx.fillText(ui.hint, W / 2, H - 84);
+      }
+      if (sim.state === 'sealing') {
+        ctx.textAlign = 'center';
+        ctx.font = '20px "PT Serif","Times New Roman",serif';
+        ctx.fillStyle = P.portal.bright;
+        ctx.fillText('Запечатывание разлома…', W / 2, 64);
+      }
       // HP-сфера
       var cx = 46, cy = H - 46, r = 26;
       var frac = Math.max(0, sim.player.hp / sim.balance.player.hp);
