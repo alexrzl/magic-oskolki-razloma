@@ -206,5 +206,30 @@ function sealCurrentPortal(run) {
     'portal=' + run.portal + ' sealed=' + run.sealed);
 })();
 
+// ---------- 7. Рост стаи с номером портала (docs/03-procgen.md: плотность и сила) ----------
+(function () {
+  var run = Run.create('scale-9');
+  enterPortalViaWalk(run);
+  var p1 = { packs: run.level.map.params.enemyPacks, mul: run.level.enemyHpMul, hp: run.level.enemies[0].hp };
+  sealCurrentPortal(run);
+  enterPortalViaWalk(run);
+  var p2 = { packs: run.level.map.params.enemyPacks, mul: run.level.enemyHpMul };
+  sealCurrentPortal(run);
+  enterPortalViaWalk(run);
+  var p3 = { packs: run.level.map.params.enemyPacks, mul: run.level.enemyHpMul, hp: run.level.enemies[0].hp };
+  check('плотность: число паков = 2 + номер портала', p1.packs === 3 && p2.packs === 4 && p3.packs === 5,
+    'p1=' + p1.packs + ' p2=' + p2.packs + ' p3=' + p3.packs);
+  check('сила: множитель HP ×(1+0.15·(N−1)), ратник №3 = round(45·1.3)',
+    Math.abs(p1.mul - 1) < 1e-9 && Math.abs(p2.mul - 1.15) < 1e-9 && Math.abs(p3.mul - 1.3) < 1e-9 &&
+    p1.hp === 45 && p3.hp === Math.round(45 * (1 + 0.15 * 2)),
+    'mul=' + p3.mul + ' hp=' + p3.hp);
+  // детерминированность: тот же сид+параметры → те же паки и HP
+  var a = Sim.createRun(Run.levelSeed('scale-9', 3, 2), { procgenOpts: { enemyPacks: 5 }, enemyHpMul: 1 + 0.15 * 2 });
+  var b = Sim.createRun(Run.levelSeed('scale-9', 3, 2), { procgenOpts: { enemyPacks: 5 }, enemyHpMul: 1 + 0.15 * 2 });
+  check('скейл детерминирован (сид+номер → одинаковые спавны и HP)',
+    a.map.params.enemyPacks === b.map.params.enemyPacks && a.enemies.length === b.enemies.length &&
+    a.enemies[0].hp === b.enemies[0].hp && a.enemies[0].hp === p3.hp);
+})();
+
 console.log(failures === 0 ? '\nALL RUN CHECKS PASSED' : '\nFAILURES: ' + failures);
 process.exit(failures === 0 ? 0 : 1);

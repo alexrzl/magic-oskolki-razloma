@@ -62,7 +62,13 @@
       var v = run.visits[run.portal] || 0;
       run.visits[run.portal] = v + 1;
       var seed = levelSeed(run.seed, run.portal, v);
-      run.level = Magic.Sim.createRun(seed, { hp: run.playerHp });
+      // docs/03-procgen.md: плотность и сила стай растут с номером портала (черновые числа — decision-log)
+      var n = run.portal;
+      run.level = Magic.Sim.createRun(seed, {
+        hp: run.playerHp,
+        procgenOpts: { enemyPacks: 2 + n },
+        enemyHpMul: 1 + 0.15 * (n - 1)
+      });
       run.state = 'level';
       run.scene = run.level;
       run.log('portalEntered', { portal: run.portal, visit: v, seed: seed });

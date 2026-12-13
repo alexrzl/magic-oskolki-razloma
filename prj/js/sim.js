@@ -56,6 +56,7 @@
     opts = opts || {};
     var map = opts.map || Magic.ProcGen.generate(seed, opts.procgenOpts);
     var withCore = !opts.noCore && !!map.core;
+    var hpMul = (typeof opts.enemyHpMul === 'number') ? opts.enemyHpMul : 1;
     var sim = {
       seed: String(opts.map ? (opts.seedLabel || map.seed) : map.seed),
       map: map,
@@ -69,6 +70,7 @@
       player: null,
       enemies: [],
       core: null,
+      enemyHpMul: hpMul,
       nextId: 1
     };
 
@@ -97,7 +99,7 @@
         fromX: sp.x, fromY: sp.y,
         moveT: 1, moveDur: 0,
         dir: [0, -1],
-        hp: BALANCE.ratnik.hp,
+        hp: Math.round(BALANCE.ratnik.hp * hpMul),
         state: 'idle',        // idle|pursue|windup|strike|recover|dying|dead
         animT: 0, stateT: 0,
         path: null, repathT: 0,
@@ -117,7 +119,7 @@
         fromX: gs.x, fromY: gs.y,
         moveT: 1, moveDur: 0,
         dir: [0, -1],
-        hp: BALANCE.guardian.hp,
+        hp: Math.round(BALANCE.guardian.hp * hpMul),
         state: 'idle',
         animT: 0, stateT: 0,
         path: null, repathT: 0,

@@ -224,6 +224,7 @@
       torches: torches,
       decor: decor,
       enemySpawns: enemies,
+      params: { enemyPacks: P.enemyPacks, packSize: P.packSize, goalGuard: P.goalGuard },
       floorCells: floorCells
     };
   }
