@@ -109,8 +109,8 @@
       }
       var scene = run.scene;
       if (!scene || scene.state !== 'playing') return;
-      var w = render.screenToWorld(ev.clientX, ev.clientY);
-      var tx = Math.round(w.x), ty = Math.round(w.y);
+      var t = render.pickTile(ev.clientX, ev.clientY);
+      var tx = t.x, ty = t.y;
       var pl = scene.player;
       if (tx === pl.x && ty === pl.y) return; // клик по себе — без действия
       if (!scene.hub && Math.abs(tx - pl.x) + Math.abs(ty - pl.y) === 1) {

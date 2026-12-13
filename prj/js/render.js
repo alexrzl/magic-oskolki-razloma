@@ -820,10 +820,53 @@
       return unproject((mx - W / 2) / cam.zoom + cam.x, (my - H / 2) / cam.zoom + cam.y);
     }
 
+    // ---- пиклинг с учётом высоты стен ----
+    // Куб стены приподнят на WALL_EXTRUDE; наивный screenToWorld резолвит клик
+    // по верхней грани стены в клетку ПОЗАДИ неё — герой обходил блок и в iso-
+    // проекции выглядел стоящим на нём. pickTile возвращает клетку стены, если
+    // пиксель лежит внутри силуэта её куба (верхняя грань + две боковые грани).
+    function tileScreen(x, y) {
+      var pr = project(x, y);
+      return { sx: (pr.sx - cam.x) * cam.zoom + W / 2, sy: (pr.sy - cam.y) * cam.zoom + H / 2 };
+    }
+    function inCubeHull(mx, my, x, y) {
+      var c = tileScreen(x, y), z = cam.zoom;
+      var dx = mx - c.sx, dy = my - c.sy;
+      var hw = (TW / 2) * z, hh = (TH / 2) * z, ex = WALL_EXTRUDE * z, sl = hh / hw;
+      if (Math.abs(dx) / hw + Math.abs(dy + ex) / hh <= 1) return true; // верхняя грань
+      if (dx >= -hw && dx <= 0) { // юго-западная грань
+        var lo1 = (dx + hw) * sl;
+        if (dy >= lo1 - ex && dy <= lo1) return true;
+      }
+      if (dx >= 0 && dx <= hw) { // юго-восточная грань
+        var lo2 = (hw - dx) * sl;
+        if (dy >= lo2 - ex && dy <= lo2) return true;
+      }
+      return false;
+    }
+    function pickTile(mx, my) {
+      var w = screenToWorld(mx, my);
+      var tx = Math.round(w.x), ty = Math.round(w.y);
+      var m = worldView.sim && worldView.sim.map;
+      if (!m) return { x: tx, y: ty };
+      var wt = screenToWorld(mx, my + WALL_EXTRUDE * cam.zoom);
+      var cands = [[Math.round(wt.x), Math.round(wt.y)], [tx, ty],
+        [tx - 1, ty], [tx, ty - 1], [tx - 1, ty - 1], [tx + 1, ty - 1], [tx - 1, ty + 1],
+        [tx + 1, ty], [tx, ty + 1]];
+      for (var i = 0; i < cands.length; i++) {
+        var cx = cands[i][0], cy = cands[i][1];
+        if (cx < 0 || cy < 0 || cx >= m.w || cy >= m.h) continue;
+        if (m.tiles[cy * m.w + cx] !== Magic.ProcGen.WALL) continue;
+        if (inCubeHull(mx, my, cx, cy)) return { x: cx, y: cy };
+      }
+      return { x: tx, y: ty };
+    }
+
     return {
       resize: resize,
       drawFrame: drawFrame,
       screenToWorld: screenToWorld,
+      pickTile: pickTile,
       getCam: function () { return cam; },
       project: project
     };
