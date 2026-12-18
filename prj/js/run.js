@@ -14,8 +14,11 @@
     return String(runSeed) + ':p' + portal + ':v' + visit;
   }
 
-  function create(runSeed) {
+  function create(runSeed, opts) {
+    opts = opts || {};
     var maxHp = Magic.Sim.BALANCE.player.hp;
+    var startHp = (typeof opts.hp === 'number') ? opts.hp : maxHp;
+    var records = opts.records ? JSON.parse(JSON.stringify(opts.records)) : { best: null };
     var run = {
       version: RUN.version,
       seed: String(runSeed),
@@ -23,13 +26,15 @@
       portal: 1,           // номер текущего портала (забег начинается с №1)
       sealed: 0,           // счётчик запечатанных порталов
       visits: {},          // число входов в портал N — соль сида уровня
-      playerHp: maxHp,
+      playerHp: startHp,
+      records: records,    // прогресс рекордов (переносится между забегами, M1-02/03)
       events: [],
       time: 0,
       scene: null,         // активная сцена (хаб или уровень) — объект совместимый с sim
       hub: null,
       level: null,
-      config: RUN
+      config: RUN,
+      onSave: null         // хук автосохранения (Magic.Save.attach); без него забег живёт в памяти
     };
 
     run.log = function (type, data) {
@@ -38,6 +43,13 @@
       run.events.push(e);
       return e;
     };
+
+    // Автосохранение в контрольных точках (M1-02). Ошибка хука не должна ломать забег.
+    function notifySave() {
+      if (typeof run.onSave === 'function') {
+        try { run.onSave(run); } catch (ex) { /* сохранение — best effort; игра продолжает работать */ }
+      }
+    }
 
     function buildHub() {
       var map = Magic.ProcGen.generateHub(run.seed + ':hub');
@@ -103,12 +115,14 @@
         run.state = 'victory';
         run.scene = null;
         run.log('victory', { sealed: run.sealed });
+        notifySave();       // автосохранение: портал запечатан (победа)
         return;
       }
       run.portal++;        // открывается портал №N+1
       run.hub = buildHub();
       run.scene = run.hub;
       run.state = 'hub';
+      notifySave();         // автосохранение: портал запечатан
     }
 
     run.tick = function (dt) {
@@ -121,6 +135,7 @@
           // правила смерти GDD: возврат к порталу №1, прогресс порталов сброшен
           run.state = 'dead';
           run.log('runDied', { portal: run.portal });
+          notifySave();     // автосохранение: гибель (факт смерти не откатывается после перезагрузки)
         }
       }
     };

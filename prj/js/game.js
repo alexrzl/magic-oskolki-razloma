@@ -8,7 +8,8 @@
     var canvas = document.getElementById('game');
     var render = Magic.Render.create(canvas);
     var ui = { fps: 60, dt: 1 / 60, paused: false, overlay: null, deathShownAt: null,
-               portal: 1, sealed: 0, totalPortals: Magic.Run.CONFIG.totalPortals, hint: null };
+               portal: 1, sealed: 0, totalPortals: Magic.Run.CONFIG.totalPortals, hint: null,
+               mode: 'game', notice: null, titleInfo: null };
     var seedPinned = null;
     try {
       var q = new URLSearchParams(global.location.search);
@@ -20,17 +21,76 @@
       return 'run-' + Date.now().toString(36) + '-' + Math.floor(Math.random() * 1e6).toString(36);
     }
 
+    var storage = null;
+    try { storage = (typeof global.localStorage !== 'undefined') ? global.localStorage : null; } catch (e) { storage = null; }
+
+    function note(text, secs) {
+      ui.notice = { text: text, until: global.performance.now() / 1000 + (secs || 5) };
+    }
+
     var run = null;
     var lastScene = null;
     function startRun() {
-      run = Magic.Run.create(newSeed());
+      var rec = (run && run.records) ? run.records : Magic.Save.emptyRecords();
+      run = Magic.Run.create(newSeed(), { records: rec });
+      Magic.Save.attach(run, storage);       // автосейв в контрольных точках run.js
       lastScene = run.scene;
       ui.paused = false;
       ui.deathShownAt = null;
       ui.overlay = null;
+      ui.mode = 'game';
+      Magic.Save.write(storage, run);        // новый забег сразу фиксируется (best-effort)
     }
-    startRun();
-    global.__magic = { get run() { return run; }, ui: ui, startRun: startRun, render: render };
+
+    function infoFromRun(r) {
+      return { sealed: r.sealed, portal: r.portal, time: r.time, state: r.state, records: r.records };
+    }
+    function infoFromSave(save) {
+      return { sealed: save.run.sealed, portal: save.run.portal, time: save.run.time, state: save.run.state, records: save.records };
+    }
+    function continueSaved() {
+      if (ui.mode !== 'title') return;
+      ui.mode = 'game';
+      ui.paused = false;
+      ui.deathShownAt = null;
+    }
+    function saveAndExit() {
+      if (!run || run.state !== 'hub') return false;
+      var res = Magic.Save.write(storage, run);
+      if (res.ok) {
+        ui.titleInfo = infoFromRun(run);
+        ui.mode = 'title';
+        ui.paused = false;
+        note('Сохранено', 3);
+        return true;
+      }
+      note('Не удалось сохранить: хранилище недоступно', 5);
+      return false;
+    }
+
+    // ---- старт: валидный сейв → экран продолжения; нет/битый/недоступно → новая игра + сообщение ----
+    var loaded = Magic.Save.load(storage);
+    if (loaded.status === 'ok') {
+      run = Magic.Save.restore(loaded.save);
+      Magic.Save.attach(run, storage);
+      lastScene = run.scene || run.hub || null;
+      ui.mode = 'title';
+      ui.titleInfo = infoFromSave(loaded.save);
+      if (loaded.migratedFrom) note('Сохранение прошлой версии перенесено', 5);
+    } else {
+      startRun();
+      if (loaded.status === 'corrupt') note('Сохранение повреждено — начата новая игра', 8);
+      else if (loaded.status === 'unavailable') note('Хранилище недоступно — игра пойдёт без сохранения', 8);
+    }
+    global.__magic = {
+      get run() { return run; }, ui: ui, startRun: startRun, render: render,
+      continueSaved: continueSaved, saveAndExit: saveAndExit,
+      save: {
+        load: function () { return Magic.Save.load(storage); },
+        write: function () { return Magic.Save.write(storage, run); },
+        snapshot: function () { return Magic.Save.snapshot(run); }
+      }
+    };
 
     // ---- ввод ----
     var keys = {};
@@ -53,6 +113,10 @@
       else if (run.state === 'level' && run.atLevelEntry()) run.exitReverse();
     }
     document.addEventListener('keydown', function (ev) {
+      if (ui.mode === 'title') {
+        if (ev.code === 'Enter') { ev.preventDefault(); continueSaved(); }
+        return;
+      }
       if (ev.code === 'Escape') {
         if (run.state === 'hub' || run.state === 'level') { ui.paused = !ui.paused; }
         return;
@@ -84,6 +148,11 @@
     canvas.addEventListener('mousemove', function (ev) { mouse.x = ev.clientX; mouse.y = ev.clientY; });
     canvas.addEventListener('mousedown', function (ev) {
       if (ev.button !== 0) return;
+      if (ui.mode === 'title') {
+        if (hitTitleContinue(ev.clientX, ev.clientY)) continueSaved();
+        else if (hitTitleNew(ev.clientX, ev.clientY)) startRun();
+        return;
+      }
       if (ui.overlay === 'death') {
         if (hitRestart(ev.clientX, ev.clientY)) { run.revive(); ui.deathShownAt = null; }
         return;
@@ -95,6 +164,7 @@
       if (ui.overlay === 'pause') {
         if (hitResume(ev.clientX, ev.clientY)) ui.paused = false;
         else if (hitMenu(ev.clientX, ev.clientY)) startRun();
+        else if (run.state === 'hub' && hitSaveExit(ev.clientX, ev.clientY)) saveAndExit();
         return;
       }
       var scene = run.scene;
@@ -113,6 +183,7 @@
     // ---- кнопки/панели ----
     function panelRect(title) {
       var pw = 340, ph = 170;
+      if (title === 'pause') ph = (run && run.state === 'hub') ? 204 : 170;
       return { x: (W() - pw) / 2, y: (H() - ph) / 2, w: pw, h: ph };
     }
     function W() { return canvas.clientWidth; }
@@ -121,12 +192,19 @@
       var r = panelRect();
       return { x: r.x + r.w / 2 - 90, y: r.y + r.h - 52, w: 180, h: 34 };
     }
-    function resumeRect() { var r = panelRect('pause'); return { x: r.x + r.w / 2 - 90, y: r.y + 78, w: 180, h: 30 }; }
-    function menuRect() { var r = panelRect('pause'); return { x: r.x + r.w / 2 - 90, y: r.y + 116, w: 180, h: 30 }; }
+    function resumeRect() { var r = panelRect('pause'); return { x: r.x + r.w / 2 - 90, y: r.y + 64, w: 180, h: 30 }; }
+    function menuRect() { var r = panelRect('pause'); return { x: r.x + r.w / 2 - 90, y: r.y + 102, w: 180, h: 30 }; }
+    function saveExitRect() { var r = panelRect('pause'); return { x: r.x + r.w / 2 - 90, y: r.y + 140, w: 180, h: 30 }; }
+    function titleRect() { var pw = 520, ph = 310; return { x: (W() - pw) / 2, y: (H() - ph) / 2, w: pw, h: ph }; }
+    function titleContinueRect() { var r = titleRect(); return { x: r.x + r.w / 2 - 200, y: r.y + r.h - 56, w: 190, h: 36 }; }
+    function titleNewRect() { var r = titleRect(); return { x: r.x + r.w / 2 + 10, y: r.y + r.h - 56, w: 190, h: 36 }; }
     function inRect(x, y, r) { return x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h; }
     function hitRestart(x, y) { return inRect(x, y, restartRect()); }
     function hitResume(x, y) { return inRect(x, y, resumeRect()); }
     function hitMenu(x, y) { return inRect(x, y, menuRect()); }
+    function hitSaveExit(x, y) { return inRect(x, y, saveExitRect()); }
+    function hitTitleContinue(x, y) { return inRect(x, y, titleContinueRect()); }
+    function hitTitleNew(x, y) { return inRect(x, y, titleNewRect()); }
 
     function panel(ctx, title, subtitle, btnLabel) {
       var t = global.performance.now() / 1000;
@@ -194,9 +272,70 @@
       ctx.fillStyle = P.ui.text;
       ctx.font = '24px "Inter",system-ui,sans-serif';
       ctx.textAlign = 'center';
-      ctx.fillText('Пауза', r.x + r.w / 2, r.y + 44);
+      ctx.fillText('Пауза', r.x + r.w / 2, r.y + 42);
       button(ctx, resumeRect(), 'Продолжить', inRect(mouse.x, mouse.y, resumeRect()));
       button(ctx, menuRect(), 'Новый забег', inRect(mouse.x, mouse.y, menuRect()));
+      if (run.state === 'hub') button(ctx, saveExitRect(), 'Сохранить и выйти', inRect(mouse.x, mouse.y, saveExitRect()));
+    }
+
+    function fmtTime(sec) {
+      var s = Math.max(0, Math.floor(sec || 0));
+      var mm = Math.floor(s / 60), ss = s % 60;
+      return mm + ':' + (ss < 10 ? '0' : '') + ss;
+    }
+
+    // Экран продолжения (M1-02): показывается при валидном сейве в localStorage.
+    function drawTitle(ctx) {
+      ctx.fillStyle = 'rgba(11,10,8,0.78)';
+      ctx.fillRect(0, 0, W(), H());
+      var r = titleRect();
+      framePanel(ctx, r);
+      var cx = r.x + r.w / 2;
+      ctx.textAlign = 'center';
+      ctx.fillStyle = P.ui.text;
+      ctx.font = '30px "PT Serif","Times New Roman",serif';
+      ctx.fillText('MAGIC — Осколки Разлома', cx, r.y + 50);
+      ctx.font = '12px "Inter","IBM Plex Sans",system-ui,sans-serif';
+      ctx.fillStyle = P.ui.textDim;
+      ctx.fillText('СОХРАНЁННЫЙ ЗАБЕГ', cx, r.y + 76);
+
+      var info = ui.titleInfo || {};
+      ctx.font = '15px "Inter","IBM Plex Sans",system-ui,sans-serif';
+      ctx.fillStyle = P.ui.text;
+      ctx.fillText('Время: ' + fmtTime(info.time) + ' · запечатано ' + (info.sealed || 0) + '/' + ui.totalPortals, cx, r.y + 114);
+
+      var stateText;
+      if (info.state === 'dead') stateText = 'Герой погиб на портале №' + info.portal + ' · продолжить с портала №1';
+      else if (info.state === 'victory') stateText = 'Разлом запечатан · забег завершён';
+      else stateText = 'Продолжение начнётся с портала №1';
+      ctx.fillStyle = P.ui.text;
+      ctx.font = '14px "Inter","IBM Plex Sans",system-ui,sans-serif';
+      ctx.fillText(stateText, cx, r.y + 142);
+
+      var best = info.records && info.records.best;
+      ctx.fillStyle = P.ui.textDim;
+      ctx.font = '13px "Inter","IBM Plex Sans",system-ui,sans-serif';
+      ctx.fillText(best ? ('Лучший забег: ' + best.portals + ' порт. за ' + fmtTime(best.timeSec)) : 'Лучший забег: пока нет', cx, r.y + 172);
+
+      button(ctx, titleContinueRect(), 'Продолжить забег', inRect(mouse.x, mouse.y, titleContinueRect()));
+      button(ctx, titleNewRect(), 'Новая игра', inRect(mouse.x, mouse.y, titleNewRect()));
+    }
+
+    function drawNotice(ctx) {
+      if (!ui.notice) return;
+      var t = global.performance.now() / 1000;
+      if (t >= ui.notice.until) { ui.notice = null; return; }
+      ctx.font = '14px "Inter","IBM Plex Sans",system-ui,sans-serif';
+      ctx.textAlign = 'center';
+      var w = ctx.measureText(ui.notice.text).width + 32;
+      var x = (W() - w) / 2, y = 18;
+      ctx.fillStyle = 'rgba(20,17,13,0.92)';
+      ctx.strokeStyle = P.ui.frame;
+      ctx.lineWidth = 1;
+      roundRect(ctx, x, y, w, 32, 4);
+      ctx.fill(); ctx.stroke();
+      ctx.fillStyle = P.ui.text;
+      ctx.fillText(ui.notice.text, W() / 2, y + 21);
     }
 
     // ---- цикл ----
@@ -206,25 +345,37 @@
       last = now;
       ui.dt = dt;
       ui.fps = ui.fps * 0.95 + (1 / Math.max(dt, 1e-4)) * 0.05;
-      if (!ui.paused && run.state !== 'dead' && run.state !== 'victory') run.tick(dt);
+      var inGame = ui.mode === 'game';
+      if (inGame && !ui.paused && run.state !== 'dead' && run.state !== 'victory') run.tick(dt);
       ui.portal = run.portal;
       ui.sealed = run.sealed;
       ui.hint = null;
-      if (!ui.paused && run.state === 'hub' && run.atHubPortal()) ui.hint = 'E — войти в портал №' + run.portal;
-      if (!ui.paused && run.state === 'level' && run.atLevelEntry()) ui.hint = 'E — вернуться через обратный портал';
+      if (inGame && !ui.paused && run.state === 'hub' && run.atHubPortal()) ui.hint = 'E — войти в портал №' + run.portal;
+      if (inGame && !ui.paused && run.state === 'level' && run.atLevelEntry()) ui.hint = 'E — вернуться через обратный портал';
       var d = currentMove();
-      if (d && !ui.paused && run.scene && run.scene.state === 'playing') run.scene.inputMove(d[0], d[1]);
+      if (inGame && d && !ui.paused && run.scene && run.scene.state === 'playing') run.scene.inputMove(d[0], d[1]);
       if (run.scene) lastScene = run.scene;
-      ui.overlay = run.state === 'dead' ? 'death'
-        : (run.state === 'victory' ? 'victory' : (ui.paused ? 'pause' : null));
-      render.drawFrame(lastScene, ui);
+      if (!lastScene) lastScene = run.hub || null;
+      ui.overlay = ui.mode === 'title' ? 'title'
+        : (run.state === 'dead' ? 'death' : (run.state === 'victory' ? 'victory' : (ui.paused ? 'pause' : null)));
+      if (lastScene) render.drawFrame(lastScene, ui);
       // панели поверх (после HUD; трансформ уже DPR-масштабирован из drawFrame)
       var ctx = canvas.getContext('2d');
-      if (ui.overlay === 'death') drawDeathOverlay(ctx);
+      if (ui.overlay === 'title') drawTitle(ctx);
+      else if (ui.overlay === 'death') drawDeathOverlay(ctx);
       else if (ui.overlay === 'victory') drawVictoryOverlay(ctx);
       else if (ui.overlay === 'pause') drawPauseOverlay(ctx);
+      drawNotice(ctx);
       global.requestAnimationFrame(loop);
     }
+
+    // Автосохранение при выходе из игры (закрытие/перезагрузка вкладки).
+    // В режиме экрана продолжения не пишем: там в хранилище уже лежит актуальный сейв.
+    global.addEventListener('pagehide', function () {
+      if (ui.mode === 'game' && run) {
+        try { Magic.Save.write(storage, run); } catch (e) { /* не мешаем выгрузке страницы */ }
+      }
+    });
 
     global.addEventListener('resize', function () { render.resize(); });
     render.resize();
