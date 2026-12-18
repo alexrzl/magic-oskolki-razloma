@@ -7,7 +7,7 @@
   var P = Magic.Palette;
 
   var TW = 64, TH = 32;          // ромб тайла
-  var WALL_EXTRUDE = 32;         // фиксированная высота стены (specs/tile-wall-cave.md)
+  var WALL_EXTRUDE = 48;         // фиксированная высота стены (specs/tile-wall-cave.md, v2 — см. decision-log)
   var HERO_LIGHT = 128;          // ~2 тайла
   var TORCH_LIGHT = 192;         // ~3 тайла (specs/prop-torch.md)
 
@@ -151,7 +151,12 @@
           }
           if (!near) continue;
           var pr = project(x, y);
-          if (pr.sx < -TW || pr.sx > worldView.w + TW || pr.sy < -TH * 2 || pr.sy > worldView.h + TH * 4) continue;
+          // вьюпорт-коллинг в экранных координатах относительно камеры (мировые sx/sy
+          // без cam.x сравнивались с размером окна — стены с x-y<-2 вырезались всегда,
+          // из-за чего колонны/край массивов проваливались в чёрные ромбы-«дыры»)
+          var vwx = worldView.w / 2, vwy = worldView.h / 2;
+          if (pr.sx < cam.x - vwx - TW || pr.sx > cam.x + vwx + TW ||
+              pr.sy < cam.y - vwy - TH * 2 - WALL_EXTRUDE || pr.sy > cam.y + vwy + TH * 2) continue;
           items.push({ depth: x + y, kind: 'wall', x: x, y: y, pr: pr });
         }
       }
@@ -248,12 +253,14 @@
         ctx.stroke();
         ctx.globalAlpha = 1;
       } else {
-        // грибы — семейство «кислота» (природа)
-        ctx.fillStyle = P.acid.deep;
+        // грибы — нейтральная костяная гамма (decision-log 2026-12-13, вариант 1):
+        // кислотно-зелёный в темноте читался как кристалл/лут; зелёный освобождён
+        // под яд/природу, циан — под осколки
+        ctx.fillStyle = P.ui.textDim;
         ctx.fillRect(pr.sx - 1, pr.sy - 4, 2, 4);
-        ctx.fillStyle = P.acid.base;
+        ctx.fillStyle = P.ratnik.bone;
         diamond(ctx, pr.sx, pr.sy - 5, 8, 5); ctx.fill();
-        ctx.fillStyle = P.acid.light;
+        ctx.fillStyle = P.rarity.common;
         diamond(ctx, pr.sx - 2, pr.sy - 6, 3, 2); ctx.fill();
       }
     }
@@ -758,6 +765,14 @@
       ctx.restore();
       // 6 затемнение
       drawDarkness(sim);
+      // 6.5 rim-контур стен поверх темноты (в мировом трансформе)
+      ctx.save();
+      ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+      ctx.translate(W / 2, H / 2);
+      ctx.scale(cam.zoom, cam.zoom);
+      ctx.translate(-cam.x, -cam.y);
+      drawWallRims(sim);
+      ctx.restore();
       // 7 виньетка
       drawVignette();
       // 8 UI
@@ -820,14 +835,65 @@
       ctx.fillText('убито: ' + sim.stats.kills, 12, H - 14);
     }
 
+    // rim-контур граней стен: рисуется ПОСЛЕ слоя темноты, чтобы блоки читались
+    // объёмом и вне луж света (иначе куб в тени = чёрный ромб-«дыра»)
+    function drawWallRims(sim) {
+      var m = sim.map;
+      var h = WALL_EXTRUDE;
+      var vwx = worldView.w / 2, vwy = worldView.h / 2;
+      ctx.strokeStyle = P.umbra.wallEdge;
+      ctx.lineWidth = 1;
+      ctx.globalAlpha = 0.4;
+      for (var y = 0; y < m.h; y++) {
+        for (var x = 0; x < m.w; x++) {
+          if (m.tiles[y * m.w + x] !== Magic.ProcGen.WALL) continue;
+          var near = false;
+          for (var d = 0; d < 4 && !near; d++) {
+            var nx2 = x + Magic.ProcGen.DIRS4[d][0], ny2 = y + Magic.ProcGen.DIRS4[d][1];
+            if (nx2 >= 0 && ny2 >= 0 && nx2 < m.w && ny2 < m.h && m.tiles[ny2 * m.w + nx2] === Magic.ProcGen.FLOOR) near = true;
+          }
+          if (!near) continue;
+          var pr = project(x, y);
+          if (pr.sx < cam.x - vwx - TW || pr.sx > cam.x + vwx + TW ||
+              pr.sy < cam.y - vwy - TH * 2 - WALL_EXTRUDE || pr.sy > cam.y + vwy + TH * 2) continue;
+          // силуэт куба: верхний ромб (на уровне pr.sy, тело свисает вниз на h)
+          // + три видимых вертикальных ребра
+          ctx.beginPath();
+          ctx.moveTo(pr.sx, pr.sy - TH / 2);
+          ctx.lineTo(pr.sx + TW / 2, pr.sy);
+          ctx.lineTo(pr.sx, pr.sy + TH / 2);
+          ctx.lineTo(pr.sx - TW / 2, pr.sy);
+          ctx.closePath();
+          ctx.moveTo(pr.sx - TW / 2, pr.sy);
+          ctx.lineTo(pr.sx - TW / 2, pr.sy + h);
+          ctx.moveTo(pr.sx, pr.sy + TH / 2);
+          ctx.lineTo(pr.sx, pr.sy + TH / 2 + h);
+          ctx.moveTo(pr.sx + TW / 2, pr.sy);
+          ctx.lineTo(pr.sx + TW / 2, pr.sy + h);
+          ctx.stroke();
+        }
+      }
+      ctx.globalAlpha = 1;
+    }
+
     function screenToWorld(mx, my) {
       return unproject((mx - W / 2) / cam.zoom + cam.x, (my - H / 2) / cam.zoom + cam.y);
+    }
+
+    // ---- пиклинг клетки под курсором ----
+    // Чистый резолв по полу. Стены и факелы непроходимы через bfsPath/isWalkable,
+    // а «стою на кубе» исправлено высотой стены (48 px). Силуэтный захват граней
+    // из промежуточной версии давал мёртвые зоны (~26% пола за стенами) — удалён.
+    function pickTile(mx, my) {
+      var w = screenToWorld(mx, my);
+      return { x: Math.round(w.x), y: Math.round(w.y) };
     }
 
     return {
       resize: resize,
       drawFrame: drawFrame,
       screenToWorld: screenToWorld,
+      pickTile: pickTile,
       getCam: function () { return cam; },
       project: project
     };

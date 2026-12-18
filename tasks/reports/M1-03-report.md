@@ -172,8 +172,8 @@ node prj/tests/victory.test.js   # 56 (победа, счёт, рекорды, �
 - Отдельной кнопки «в меню» на экране победы нет — по спеке только «Новый забег» (Enter) и
   «Бесконечный режим»; новая игра/пауза/меню доступны как раньше.
 - Арт — процедурные плейсхолдеры в палитре `docs/art/palette.md`; экран победы — по
-  `specs/screen-victory.md` (M1-04). Ветка `dev/m1-04b` (render/input UX, worktree) остаётся
-  незамёрженной и в M1-03 не входит.
+  `specs/screen-victory.md` (M1-04). Ветка `dev/m1-04b` (render/input UX) влита в `dev/m1-03`
+  отдельным merge-коммитом M1-03b — см. `tasks/reports/M1-03b-movement-audit.md`.
 
 ## Доказательства
 

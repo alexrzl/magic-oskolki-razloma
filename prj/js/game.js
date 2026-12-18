@@ -41,6 +41,7 @@
       ui.victoryShownAt = null;
       ui.overlay = null;
       ui.mode = 'game';
+      mousePath = null;
       Magic.Save.write(storage, run);        // новый забег сразу фиксируется (best-effort)
     }
 
@@ -57,12 +58,14 @@
       ui.paused = false;
       ui.deathShownAt = null;
       ui.victoryShownAt = null;
+      mousePath = null;
     }
     // «Бесконечный режим» с экрана победы: тот же забег продолжается с портала №6.
     function startInfinite() {
       if (!run || run.state !== 'victory') return false;
       if (!run.startInfinite()) return false;
       ui.victoryShownAt = null;
+      mousePath = null;
       lastScene = run.scene || lastScene;
       return true;
     }
@@ -73,6 +76,7 @@
         ui.titleInfo = infoFromRun(run);
         ui.mode = 'title';
         ui.paused = false;
+        mousePath = null;
         note('Сохранено', 3);
         return true;
       }
@@ -105,24 +109,40 @@
     };
 
     // ---- ввод ----
-    var keys = {};
     var MOVE_KEYS = {
       KeyW: [0, -1], ArrowUp: [0, -1],
       KeyS: [0, 1], ArrowDown: [0, 1],
       KeyA: [-1, 0], ArrowLeft: [-1, 0],
       KeyD: [1, 0], ArrowRight: [1, 0]
     };
-    function currentMove() {
-      var dx = 0, dy = 0;
-      for (var k in MOVE_KEYS) if (keys[k]) { dx += MOVE_KEYS[k][0]; dy += MOVE_KEYS[k][1]; }
-      // доминирует последняя нажатая горизонталь/вертикаль
-      if (dx !== 0 && dy !== 0) dy = 0;
-      if (dx === 0 && dy === 0) return null;
-      return [dx, dy];
-    }
     function interact() {
       if (run.state === 'hub' && run.atHubPortal()) run.enterPortal();
       else if (run.state === 'level' && run.atLevelEntry()) run.exitReverse();
+    }
+    // ЛКМ: клик по клетке — идти туда по BFS-маршруту; по смежному врагу/Ядру — удар.
+    // Путь сбрасывается при помехе (клетка занята/непроходима) или смене сцены.
+    var mousePath = null, mousePathScene = null;
+    function entityAt(scene, x, y) {
+      for (var i = 0; i < scene.enemies.length; i++) {
+        var e = scene.enemies[i];
+        if (e.state !== 'dead' && e.state !== 'dying' && e.x === x && e.y === y) return e;
+      }
+      if (scene.core && scene.core.state !== 'dead' && scene.core.x === x && scene.core.y === y) return scene.core;
+      return null;
+    }
+    function followMousePath() {
+      if (!mousePath) return;
+      var scene = run.scene;
+      if (scene !== mousePathScene || ui.paused) { mousePath = null; return; }
+      if (scene.state !== 'playing' && scene.state !== 'sealing') return;   // движение доступно и при запечатывании
+      var p = scene.player;
+      if (p.moveT < 1 || p.queuedDir || p.state === 'attack') return; // дождаться конца текущего шага
+      if (!mousePath.length) { mousePath = null; return; } // дошли
+      var nxt = mousePath[0];
+      var dx = nxt.x - p.x, dy = nxt.y - p.y;
+      if (Math.abs(dx) + Math.abs(dy) !== 1 || !scene.tileFree(nxt.x, nxt.y)) { mousePath = null; return; }
+      scene.inputMove(dx, dy);
+      mousePath.shift();
     }
     document.addEventListener('keydown', function (ev) {
       if (ui.mode === 'title') {
@@ -141,19 +161,13 @@
       if (run.state === 'dead' || run.state === 'victory' || ui.paused) return;
       if (ev.code === 'KeyE') { interact(); return; }
       var scene = run.scene;
-      if (!scene || scene.state !== 'playing') return;
-      if (MOVE_KEYS[ev.code]) { keys[ev.code] = true; var d = currentMove(); if (d) scene.inputMove(d[0], d[1]); ev.preventDefault(); }
+      if (!scene || (scene.state !== 'playing' && scene.state !== 'sealing')) return;
+      // одно нажатие = один шаг на клетку; автоповтор клавиши игнорируется
+      if (MOVE_KEYS[ev.code]) { if (!ev.repeat) scene.inputMove(MOVE_KEYS[ev.code][0], MOVE_KEYS[ev.code][1]); ev.preventDefault(); }
       if (ev.code === 'Space') { if (!scene.hub) scene.inputAttack(); ev.preventDefault(); }
       if (ev.code === 'Equal' || ev.code === 'Minus') {
         var c = render.getCam();
         c.zoom = Math.max(1, Math.min(2, c.zoom + (ev.code === 'Equal' ? 1 : -1)));
-      }
-    });
-    document.addEventListener('keyup', function (ev) {
-      if (MOVE_KEYS[ev.code]) {
-        keys[ev.code] = false;
-        var d = currentMove();
-        if (d && run.scene && run.scene.state === 'playing') run.scene.inputMove(d[0], d[1]);
       }
     });
     var mouse = { x: 0, y: 0 };
@@ -181,15 +195,18 @@
         return;
       }
       var scene = run.scene;
-      if (!scene || scene.state !== 'playing') return;
-      if (scene.hub) return; // в хабе ЛКМ не атакует
-      // направление удара — к курсору (снап на 4 стороны)
-      var w = render.screenToWorld(ev.clientX, ev.clientY);
-      var pp = Magic.Sim.lerpPos(scene.player);
-      var dx = w.x - pp.x, dy = w.y - pp.y;
-      if (Math.abs(dx) >= Math.abs(dy)) scene.inputMove(dx >= 0 ? 1 : -1, 0);
-      else scene.inputMove(0, dy >= 0 ? 1 : -1);
-      scene.inputAttack();
+      if (!scene || (scene.state !== 'playing' && scene.state !== 'sealing')) return;
+      var t = render.pickTile(ev.clientX, ev.clientY);
+      var tx = t.x, ty = t.y;
+      var pl = scene.player;
+      if (tx === pl.x && ty === pl.y) return; // клик по себе — без действия
+      if (!scene.hub && Math.abs(tx - pl.x) + Math.abs(ty - pl.y) === 1) {
+        var occ = entityAt(scene, tx, ty);
+        if (occ) { pl.dir = [tx - pl.x, ty - pl.y]; mousePath = null; scene.inputAttack(); return; }
+      }
+      // иначе — идти к клетке; если цель занята врагом/Ядром, путь остановится вплотную
+      var path = Magic.ProcGen.bfsPath(scene.map, pl.x, pl.y, tx, ty);
+      if (path && path.length > 1) { mousePath = path.slice(1); mousePathScene = scene; }
     });
     canvas.addEventListener('contextmenu', function (ev) { ev.preventDefault(); });
 
@@ -434,6 +451,7 @@
     // ---- цикл ----
     var last = global.performance.now();
     function loop(now) {
+      global.requestAnimationFrame(loop); // первым: разовое исключение не должно убивать цикл
       var dt = Math.min(0.1, (now - last) / 1000);
       last = now;
       ui.dt = dt;
@@ -445,9 +463,8 @@
       ui.sealed = run.sealed;
       ui.hint = null;
       if (inGame && !ui.paused && run.state === 'hub' && run.atHubPortal()) ui.hint = 'E — войти в портал №' + run.portal;
-      if (inGame && !ui.paused && run.state === 'level' && run.atLevelEntry()) ui.hint = 'E — вернуться через обратный портал';
-      var d = currentMove();
-      if (inGame && d && !ui.paused && run.scene && run.scene.state === 'playing') run.scene.inputMove(d[0], d[1]);
+      if (inGame && !ui.paused && run.state === 'level' && run.level && run.level.state === 'playing' && run.atLevelEntry()) ui.hint = 'E — вернуться через обратный портал';
+      followMousePath();
       if (run.scene) lastScene = run.scene;
       if (!lastScene) lastScene = run.hub || null;
       ui.overlay = ui.mode === 'title' ? 'title'
@@ -460,7 +477,6 @@
       else if (ui.overlay === 'victory') drawVictoryOverlay(ctx);
       else if (ui.overlay === 'pause') drawPauseOverlay(ctx);
       drawNotice(ctx);
-      global.requestAnimationFrame(loop);
     }
 
     // Автосохранение при выходе из игры (закрытие/перезагрузка вкладки).
@@ -485,7 +501,7 @@
         ctx.font = '12px "Inter",system-ui,sans-serif';
         ctx.textAlign = 'right';
         ctx.fillStyle = P.ui.textDim;
-        ctx.fillText('WASD — движение · E — портал · ЛКМ/Space — атака · Esc — пауза', W() - 14, H() - 14);
+        ctx.fillText('WASD/стрелки — шаг на клетку · ЛКМ — идти к клетке / удар по смежному · E — портал · Space — атака · Esc — пауза', W() - 14, H() - 14);
       }
       global.requestAnimationFrame(hintLoop);
     })();

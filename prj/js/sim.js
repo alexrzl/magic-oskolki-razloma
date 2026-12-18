@@ -150,7 +150,9 @@
     };
 
     sim.inputMove = function (dx, dy) {
-      if (sim.state !== 'playing') return;
+      // движение разрешено и во время запечатывания (specs/fx-seal-burst.md: эффект не
+      // блокирует управление героем); атаки в sealing запрещены — см. inputAttack
+      if (sim.state !== 'playing' && sim.state !== 'sealing') return;
       sim.player.queuedDir = [dx, dy];
     };
     sim.inputAttack = function () {
@@ -179,13 +181,15 @@
       sim.time += dt;
       if (sim.state !== 'dead') sim.stats.elapsed = sim.time;
       if (sim.state === 'sealing' || sim.state === 'sealed') {
-        // запечатывание: бой заморожен, Ядро разрушается, обратный портал закрыт
+        // запечатывание: враги/Ядро не действуют и новые атаки запрещены (inputAttack),
+        // но герой может двигаться (specs/fx-seal-burst.md); обратный портал закрыт (run.exitReverse)
         sim.sealingT += dt;
         if (sim.core && sim.core.state === 'dying') {
           sim.core.stateT += dt;
           if (sim.core.stateT >= BALANCE.core.death) sim.core.state = 'dead';
         }
         if (sim.state === 'sealing' && sim.sealingT >= BALANCE.sealing.duration) sim.state = 'sealed';
+        stepPlayer(sim, dt);
         return;
       }
       stepPlayer(sim, dt);

@@ -341,5 +341,39 @@ function count(run, type) {
     JSON.stringify({ state: r2.state, portal: r2.portal, sealed: r2.sealed, infinite: r2.infinite }));
 })();
 
+// ============ 7. Запечатывание: движение разрешено, новые атаки и обратный портал — нет ============
+(function () {
+  var run = Run.create('sealing-move');
+  enterPortalViaWalk(run);
+  var lvl = run.level;
+  var ok = killCoreViaCombat(lvl);
+  check('Ядро уничтожено боевым путём → state=sealing', ok && lvl.state === 'sealing', 'state=' + lvl.state);
+  var guard = 0;
+  while (lvl.state === 'sealing' && lvl.player.state === 'attack' && guard++ < 200) run.tick(1 / 60);
+  lvl.inputAttack();
+  check('в sealing новая атака запрещена (inputAttack — no-op)', lvl.player.state !== 'attack' && lvl.state === 'sealing',
+    'player.state=' + lvl.player.state + ' lvl.state=' + lvl.state);
+
+  var p = lvl.player, spot = null;
+  for (var k = 0; k < ORTHO.length; k++) {
+    var x = p.x + ORTHO[k][0], y = p.y + ORTHO[k][1];
+    if (Magic.ProcGen.isWalkable(lvl.map, x, y) && lvl.tileFree(x, y)) { spot = { x: x, y: y, dx: ORTHO[k][0], dy: ORTHO[k][1] }; break; }
+  }
+  check('в sealing обратный портал закрыт (exitReverse=false), state остаётся level', run.exitReverse() === false && run.state === 'level');
+  if (spot) {
+    var from = { x: p.x, y: p.y };
+    lvl.inputMove(spot.dx, spot.dy);
+    for (var i = 0; i < 34 && lvl.state === 'sealing'; i++) run.tick(1 / 60);
+    check('в sealing герой делает шаг: движение не блокируется эффектом', p.x === spot.x && p.y === spot.y && lvl.state === 'sealing',
+      'from=' + from.x + ',' + from.y + ' to=' + p.x + ',' + p.y + ' lvl.state=' + lvl.state);
+  } else {
+    check('в sealing герой делает шаг: движение не блокируется эффектом', false, 'нет свободной соседней клетки');
+  }
+  guard = 0;
+  while (run.state === 'level' && guard++ < 10000) run.tick(1 / 60);
+  check('после запечатывания: hub, открыт портал №2 (sealed=1)', run.state === 'hub' && run.portal === 2 && run.sealed === 1,
+    'state=' + run.state + ' portal=' + run.portal + ' sealed=' + run.sealed);
+})();
+
 console.log(failures === 0 ? '\nALL VICTORY CHECKS PASSED (' + checks + ')' : '\nFAILURES: ' + failures + ' of ' + checks);
 process.exit(failures === 0 ? 0 : 1);
