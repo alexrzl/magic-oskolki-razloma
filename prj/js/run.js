@@ -1,11 +1,12 @@
-/* MAGIC M1-01 — поток состояний забега: хаб ↔ уровень ↔ запечатывание ↔ смерть ↔ победа
+/* MAGIC M1 — поток состояний забега: хаб ↔ уровень ↔ запечатывание ↔ смерть ↔ победа
    (docs/05-architecture.md). Состояние забега несётся в объекте run — глобального
-   mutable-состояния нет; сид уровня детерминирован парой (забег, номер портала, номер входа). */
+   mutable-состояния нет; сид уровня детерминирован парой (забег, номер портала, номер входа).
+   M1-03: счёт забега (время/убито/порталы), рекорд лучшего забега, бесконечный режим (флаг). */
 (function (global) {
   var Magic = global.Magic = global.Magic || {};
 
   var RUN = {
-    version: 1,            // версия структуры состояния забега (для сохранений M1-02)
+    version: 1,            // версия структуры состояния забега
     totalPortals: 5,       // docs/01-gdd.md: победа — 5 запечатанных за забег
     healFraction: 0.35     // частичное лечение при возврате в хаб — черновик (decision-log)
   };
@@ -14,20 +15,42 @@
     return String(runSeed) + ':p' + portal + ':v' + visit;
   }
 
+  // Черновые числа сложности по номеру портала (docs/03-procgen.md, decision-log 2026-12-13):
+  // паков = 2 + N; HP врагов ×(1 + 0.15·(N−1)). Растёт и дальше 5-го портала (бесконечный режим).
+  function difficulty(n) {
+    return { enemyPacks: 2 + n, enemyHpMul: 1 + 0.15 * (n - 1) };
+  }
+
+  function freshRecords() { return { best: null, runs: 0 }; }
+
+  function isInt(v) { return typeof v === 'number' && isFinite(v) && Math.floor(v) === v; }
+
   function create(runSeed, opts) {
     opts = opts || {};
     var maxHp = Magic.Sim.BALANCE.player.hp;
     var startHp = (typeof opts.hp === 'number') ? opts.hp : maxHp;
-    var records = opts.records ? JSON.parse(JSON.stringify(opts.records)) : { best: null };
+
+    // --- прогресс рекордов: переносится между забегами; счётчик забегов даёт «забег №K» ---
+    var records = opts.records ? JSON.parse(JSON.stringify(opts.records)) : freshRecords();
+    if (!records || typeof records !== 'object') records = freshRecords();
+    if (records.best === undefined) records.best = null;
+    if (!isInt(records.runs) || records.runs < 0) records.runs = 0;
+    var number = (isInt(opts.number) && opts.number >= 1) ? opts.number : records.runs + 1;
+    if (records.runs < number) records.runs = number;
+
     var run = {
       version: RUN.version,
       seed: String(runSeed),
+      number: number,      // сквозной номер забега (для экрана победы «забег №K»)
       state: 'hub',        // hub | level | dead | victory
       portal: 1,           // номер текущего портала (забег начинается с №1)
       sealed: 0,           // счётчик запечатанных порталов
       visits: {},          // число входов в портал N — соль сида уровня
       playerHp: startHp,
-      records: records,    // прогресс рекордов (переносится между забегами, M1-02/03)
+      kills: 0,            // убито врагов за забег (сумма по посещённым уровням)
+      infinite: false,     // флаг бесконечного режима (порталы №6+ без победы)
+      recordBeaten: false, // текущий забег побил рекорд (золотая пометка на экране победы)
+      records: records,    // прогресс рекордов: { best: {portals,timeSec,kills}|null, runs }
       events: [],
       time: 0,
       scene: null,         // активная сцена (хаб или уровень) — объект совместимый с sim
@@ -75,11 +98,11 @@
       run.visits[run.portal] = v + 1;
       var seed = levelSeed(run.seed, run.portal, v);
       // docs/03-procgen.md: плотность и сила стай растут с номером портала (черновые числа — decision-log)
-      var n = run.portal;
+      var d = difficulty(run.portal);
       run.level = Magic.Sim.createRun(seed, {
         hp: run.playerHp,
-        procgenOpts: { enemyPacks: 2 + n },
-        enemyHpMul: 1 + 0.15 * (n - 1)
+        procgenOpts: { enemyPacks: d.enemyPacks },
+        enemyHpMul: d.enemyHpMul
       });
       run.state = 'level';
       run.scene = run.level;
@@ -93,9 +116,32 @@
       run.log('hubHeal', { from: before, to: run.playerHp });
     }
 
+    function addLevelKills() {
+      if (run.level && run.level.stats && typeof run.level.stats.kills === 'number') {
+        run.kills += run.level.stats.kills;
+      }
+    }
+
+    // Рекорд лучшего забега: больше запечатанных порталов; при равенстве — меньше время;
+    // при равенстве и времени — больше убитых. Кандидат фиксируется после каждого запечатывания.
+    function considerRecord() {
+      var cand = { portals: run.sealed, timeSec: Math.round(run.time * 100) / 100, kills: run.kills };
+      var best = run.records.best;
+      var better = !best ||
+        cand.portals > best.portals ||
+        (cand.portals === best.portals && cand.timeSec < best.timeSec) ||
+        (cand.portals === best.portals && cand.timeSec === best.timeSec && cand.kills > best.kills);
+      if (better) {
+        run.records.best = cand;
+        run.recordBeaten = true;
+      }
+      return better;
+    }
+
     run.exitReverse = function () {
       if (run.state !== 'level' || !run.level) return false;
       run.playerHp = Math.max(0, run.level.player.hp);
+      addLevelKills();
       run.log('reverseExit', { portal: run.portal });
       heal();
       run.level = null;
@@ -107,25 +153,29 @@
 
     function finishSeal() {
       run.playerHp = Math.max(0, run.level.player.hp);
+      addLevelKills();
       run.sealed++;
       run.log('portalSealed', { portal: run.portal, sealed: run.sealed });
       heal();
       run.level = null;
-      if (run.sealed >= RUN.totalPortals) {
+      considerRecord();
+      if (!run.infinite && run.sealed >= RUN.totalPortals) {
         run.state = 'victory';
-        run.scene = null;
-        run.log('victory', { sealed: run.sealed });
-        notifySave();       // автосохранение: портал запечатан (победа)
+        run.hub = buildHub();
+        run.scene = run.hub;   // фон экрана победы — живая сцена хаба (specs/screen-victory.md)
+        run.log('victory', { sealed: run.sealed });   // ровно один раз за забег: state → victory, tick её не крутит
+        notifySave();          // автосохранение: портал запечатан (победа)
         return;
       }
-      run.portal++;        // открывается портал №N+1
+      run.portal++;            // открывается портал №N+1 (в бесконечном режиме — и после №5)
       run.hub = buildHub();
       run.scene = run.hub;
       run.state = 'hub';
-      notifySave();         // автосохранение: портал запечатан
+      notifySave();            // автосохранение: портал запечатан
     }
 
     run.tick = function (dt) {
+      if (run.state === 'victory') return;   // победа терминальна: счёт/события заморожены
       run.time += dt;
       if (!run.scene) return;
       run.scene.step(dt);
@@ -133,6 +183,7 @@
         if (run.level.state === 'sealed') finishSeal();
         else if (run.level.state === 'dead') {
           // правила смерти GDD: возврат к порталу №1, прогресс порталов сброшен
+          addLevelKills();
           run.state = 'dead';
           run.log('runDied', { portal: run.portal });
           notifySave();     // автосохранение: гибель (факт смерти не откатывается после перезагрузки)
@@ -154,8 +205,37 @@
       return true;
     };
 
+    // Бесконечный режим (M1-03): доступен с экрана победы; флаг run.infinite сохраняется
+    // за забегом (в т.ч. после revive). Номера порталов продолжаются: 6, 7, 8, …
+    run.startInfinite = function () {
+      if (run.state !== 'victory') return false;
+      run.infinite = true;
+      run.recordBeaten = false;
+      run.portal = run.sealed + 1;   // после победы sealed=5 → портал №6
+      run.level = null;
+      run.hub = buildHub();
+      run.scene = run.hub;
+      run.state = 'hub';
+      run.log('infiniteStarted', { portal: run.portal });
+      notifySave();
+      return true;
+    };
+
     return run;
   }
 
-  Magic.Run = { create: create, levelSeed: levelSeed, CONFIG: RUN };
+  // Сводка экрана победы: единый источник чисел для рендера и тестов.
+  function victoryStats(run) {
+    var best = run && run.records && run.records.best ? run.records.best : null;
+    return {
+      timeSec: run.time,
+      kills: run.kills,
+      portals: run.sealed,
+      runNumber: run.number,
+      recordBeaten: !!run.recordBeaten,
+      record: best ? { portals: best.portals, timeSec: best.timeSec, kills: best.kills } : null
+    };
+  }
+
+  Magic.Run = { create: create, levelSeed: levelSeed, CONFIG: RUN, difficulty: difficulty, victoryStats: victoryStats };
 })(typeof globalThis !== 'undefined' ? globalThis : this);

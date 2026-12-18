@@ -8,6 +8,7 @@
     var canvas = document.getElementById('game');
     var render = Magic.Render.create(canvas);
     var ui = { fps: 60, dt: 1 / 60, paused: false, overlay: null, deathShownAt: null,
+               victoryShownAt: null,
                portal: 1, sealed: 0, totalPortals: Magic.Run.CONFIG.totalPortals, hint: null,
                mode: 'game', notice: null, titleInfo: null };
     var seedPinned = null;
@@ -37,22 +38,33 @@
       lastScene = run.scene;
       ui.paused = false;
       ui.deathShownAt = null;
+      ui.victoryShownAt = null;
       ui.overlay = null;
       ui.mode = 'game';
       Magic.Save.write(storage, run);        // новый забег сразу фиксируется (best-effort)
     }
 
     function infoFromRun(r) {
-      return { sealed: r.sealed, portal: r.portal, time: r.time, state: r.state, records: r.records };
+      return { sealed: r.sealed, portal: r.portal, time: r.time, state: r.state, infinite: !!r.infinite, records: r.records };
     }
     function infoFromSave(save) {
-      return { sealed: save.run.sealed, portal: save.run.portal, time: save.run.time, state: save.run.state, records: save.records };
+      return { sealed: save.run.sealed, portal: save.run.portal, time: save.run.time, state: save.run.state,
+               infinite: !!save.run.infinite, records: save.records };
     }
     function continueSaved() {
       if (ui.mode !== 'title') return;
       ui.mode = 'game';
       ui.paused = false;
       ui.deathShownAt = null;
+      ui.victoryShownAt = null;
+    }
+    // «Бесконечный режим» с экрана победы: тот же забег продолжается с портала №6.
+    function startInfinite() {
+      if (!run || run.state !== 'victory') return false;
+      if (!run.startInfinite()) return false;
+      ui.victoryShownAt = null;
+      lastScene = run.scene || lastScene;
+      return true;
     }
     function saveAndExit() {
       if (!run || run.state !== 'hub') return false;
@@ -84,7 +96,7 @@
     }
     global.__magic = {
       get run() { return run; }, ui: ui, startRun: startRun, render: render,
-      continueSaved: continueSaved, saveAndExit: saveAndExit,
+      continueSaved: continueSaved, saveAndExit: saveAndExit, startInfinite: startInfinite,
       save: {
         load: function () { return Magic.Save.load(storage); },
         write: function () { return Magic.Save.write(storage, run); },
@@ -158,7 +170,8 @@
         return;
       }
       if (ui.overlay === 'victory') {
-        if (hitRestart(ev.clientX, ev.clientY)) startRun();
+        if (hitVictoryNew(ev.clientX, ev.clientY)) startRun();
+        else if (hitVictoryInfinite(ev.clientX, ev.clientY)) startInfinite();
         return;
       }
       if (ui.overlay === 'pause') {
@@ -198,6 +211,10 @@
     function titleRect() { var pw = 520, ph = 310; return { x: (W() - pw) / 2, y: (H() - ph) / 2, w: pw, h: ph }; }
     function titleContinueRect() { var r = titleRect(); return { x: r.x + r.w / 2 - 200, y: r.y + r.h - 56, w: 190, h: 36 }; }
     function titleNewRect() { var r = titleRect(); return { x: r.x + r.w / 2 + 10, y: r.y + r.h - 56, w: 190, h: 36 }; }
+    // Экран победы — specs/screen-victory.md: панель 480×320, кнопки в ряд внизу
+    function victoryRect() { var pw = 480, ph = 320; return { x: (W() - pw) / 2, y: (H() - ph) / 2, w: pw, h: ph }; }
+    function victoryNewRect() { var r = victoryRect(); return { x: r.x + 24, y: r.y + r.h - 60, w: 206, h: 36 }; }
+    function victoryInfiniteRect() { var r = victoryRect(); return { x: r.x + 250, y: r.y + r.h - 60, w: 206, h: 36 }; }
     function inRect(x, y, r) { return x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h; }
     function hitRestart(x, y) { return inRect(x, y, restartRect()); }
     function hitResume(x, y) { return inRect(x, y, resumeRect()); }
@@ -205,6 +222,8 @@
     function hitSaveExit(x, y) { return inRect(x, y, saveExitRect()); }
     function hitTitleContinue(x, y) { return inRect(x, y, titleContinueRect()); }
     function hitTitleNew(x, y) { return inRect(x, y, titleNewRect()); }
+    function hitVictoryNew(x, y) { return inRect(x, y, victoryNewRect()); }
+    function hitVictoryInfinite(x, y) { return inRect(x, y, victoryInfiniteRect()); }
 
     function panel(ctx, title, subtitle, btnLabel) {
       var t = global.performance.now() / 1000;
@@ -260,9 +279,81 @@
     function drawDeathOverlay(ctx) {
       if (!panel(ctx, 'Погиб', [runStatsLine(), 'Возврат к порталу №1'], 'Продолжить забег')) return;
     }
+
+    // Экран победы по specs/screen-victory.md: панель 480×320, счёт (время/убито),
+    // рекорд с золотой пометкой при побитии, кнопки «Новый забег» / «Бесконечный режим».
+    function victoryButton(ctx, r, label, hot) {
+      ctx.fillStyle = P.umbra.wallSide;            // #171310
+      ctx.strokeStyle = hot ? P.amber.flame : P.ui.frame;  // hover — #FFB347
+      ctx.lineWidth = 1;
+      roundRect(ctx, r.x, r.y, r.w, r.h, 4);
+      ctx.fill(); ctx.stroke();
+      ctx.fillStyle = P.ui.text;
+      ctx.font = '14px "PT Serif","Times New Roman",serif';
+      ctx.textAlign = 'center';
+      ctx.fillText(label, r.x + r.w / 2, r.y + r.h / 2 + 5);
+    }
     function drawVictoryOverlay(ctx) {
-      // экран победы — polish в M1-03; здесь минимум: состояние и событие
-      if (!panel(ctx, 'Разлом запечатан', [runStatsLine(), 'Порталов: 5 — забег засчитан'], 'Новый забег')) return;
+      var t = global.performance.now() / 1000;
+      if (ui.victoryShownAt === null || ui.victoryShownAt === undefined) ui.victoryShownAt = t;
+      var since = t - ui.victoryShownAt;
+      // 0.5 с — затемнение 60% живой сцены хаба, затем панель всплывает (scale 0.96→1, 150 мс)
+      var a = Math.min(0.6, since / 0.5 * 0.6);
+      ctx.fillStyle = 'rgba(11,10,8,' + a + ')';
+      ctx.fillRect(0, 0, W(), H());
+      if (since < 0.5) return;
+      var pop = Math.min(1, (since - 0.5) / 0.15);
+      var scale = 0.96 + 0.04 * pop;
+      var r = victoryRect();
+      var cx = r.x + r.w / 2;
+      var vs = Magic.Run.victoryStats(run);
+      ctx.save();
+      ctx.translate(cx, r.y + r.h / 2);
+      ctx.scale(scale, scale);
+      ctx.translate(-cx, -(r.y + r.h / 2));
+      framePanel(ctx, r);
+      ctx.textAlign = 'center';
+      ctx.fillStyle = P.ui.text;
+      ctx.font = '32px "PT Serif","Times New Roman",serif';
+      ctx.fillText('Разлом запечатан', cx, r.y + 60);
+      // акцент заголовка — разлом запечатан (#D24BE0)
+      ctx.strokeStyle = P.portal.bright;
+      ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.moveTo(cx - 44, r.y + 75); ctx.lineTo(cx + 44, r.y + 75); ctx.stroke();
+      ctx.font = '15px "PT Serif","Times New Roman",serif';
+      ctx.fillStyle = P.ui.textDim;
+      ctx.fillText('Порталов: ' + vs.portals + ' · забег №' + vs.runNumber, cx, r.y + 100);
+
+      // блок счёта в две колонки: Время / Убито врагов
+      var lx = r.x + 52, rx = r.x + r.w - 52;
+      ctx.font = '11px "Inter","IBM Plex Sans",system-ui,sans-serif';
+      ctx.fillStyle = P.ui.textDim;
+      ctx.textAlign = 'left'; ctx.fillText('ВРЕМЯ', lx, r.y + 142);
+      ctx.textAlign = 'right'; ctx.fillText('УБИТО ВРАГОВ', rx, r.y + 142);
+      ctx.font = '30px "Inter","IBM Plex Sans",system-ui,sans-serif';
+      ctx.fillStyle = P.ui.text;
+      ctx.textAlign = 'left'; ctx.fillText(fmtTime(vs.timeSec), lx, r.y + 180);
+      ctx.textAlign = 'right'; ctx.fillText(String(vs.kills), rx, r.y + 180);
+
+      // разделитель и строка рекорда
+      ctx.strokeStyle = P.ui.frame;
+      ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.moveTo(r.x + 24, r.y + 198); ctx.lineTo(r.x + r.w - 24, r.y + 198); ctx.stroke();
+      ctx.textAlign = 'center';
+      ctx.font = '13px "Inter","IBM Plex Sans",system-ui,sans-serif';
+      if (vs.recordBeaten && vs.record) {
+        ctx.fillStyle = P.gold.base;     // #E8B923 — только число рекорда при побитии
+        ctx.fillText('★ Рекорд побит: ' + vs.record.portals + ' порт. · ' + fmtTime(vs.record.timeSec), cx, r.y + 224);
+      } else if (vs.record) {
+        ctx.fillStyle = P.ui.textDim;
+        ctx.fillText('Рекорд: ' + vs.record.portals + ' порт. · ' + fmtTime(vs.record.timeSec), cx, r.y + 224);
+      } else {
+        ctx.fillStyle = P.ui.textDim;
+        ctx.fillText('Рекорд: —', cx, r.y + 224);
+      }
+      victoryButton(ctx, victoryNewRect(), 'Новый забег', inRect(mouse.x, mouse.y, victoryNewRect()));
+      victoryButton(ctx, victoryInfiniteRect(), 'Бесконечный режим', inRect(mouse.x, mouse.y, victoryInfiniteRect()));
+      ctx.restore();
     }
     function drawPauseOverlay(ctx) {
       ctx.fillStyle = 'rgba(11,10,8,0.6)';
@@ -302,7 +393,9 @@
       var info = ui.titleInfo || {};
       ctx.font = '15px "Inter","IBM Plex Sans",system-ui,sans-serif';
       ctx.fillStyle = P.ui.text;
-      ctx.fillText('Время: ' + fmtTime(info.time) + ' · запечатано ' + (info.sealed || 0) + '/' + ui.totalPortals, cx, r.y + 114);
+      var progTxt = info.infinite ? ('Бесконечный режим · запечатано ' + (info.sealed || 0))
+        : ('запечатано ' + (info.sealed || 0) + '/' + ui.totalPortals);
+      ctx.fillText('Время: ' + fmtTime(info.time) + ' · ' + progTxt, cx, r.y + 114);
 
       var stateText;
       if (info.state === 'dead') stateText = 'Герой погиб на портале №' + info.portal + ' · продолжить с портала №1';
@@ -347,6 +440,7 @@
       ui.fps = ui.fps * 0.95 + (1 / Math.max(dt, 1e-4)) * 0.05;
       var inGame = ui.mode === 'game';
       if (inGame && !ui.paused && run.state !== 'dead' && run.state !== 'victory') run.tick(dt);
+      else if (inGame && run.state === 'victory' && run.scene) run.scene.step(dt);   // живой фон хаба за экраном победы
       ui.portal = run.portal;
       ui.sealed = run.sealed;
       ui.hint = null;

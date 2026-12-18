@@ -7,7 +7,7 @@
 
   var SAVE = {
     FORMAT: 'magic-oskolki-razloma/save',
-    SCHEMA: 2,                        // v1 — плоский снимок run (M1-01), v2 — конверт hero/run/records
+    SCHEMA: 3,                        // v1 — плоский run (M1-01), v2 — конверт M1-02, v3 — счёт/рекорды/бесконечный (M1-03)
     KEY: 'magic.save',                // основной ключ localStorage
     BACKUP_KEY: 'magic.save.backup',  // сырой старый сейв, перенесённый миграцией
     BROKEN_KEY: 'magic.save.broken',  // сырой повреждённый/чужой сейв
@@ -23,7 +23,7 @@
   function round3(n) { return Math.round(n * 1000) / 1000; }
   function maxHp() { return (Magic.Sim && Magic.Sim.BALANCE && Magic.Sim.BALANCE.player.hp) || 100; }
 
-  function emptyRecords() { return { best: null }; }
+  function emptyRecords() { return { best: null, runs: 0 }; }
 
   function deepEqual(a, b) {
     if (a === b) return true;
@@ -64,6 +64,10 @@
       if (!isInt(r.portal) || r.portal < 1) e.push('run.portal');
       if (!isInt(r.sealed) || r.sealed < 0) e.push('run.sealed');
       if (!isNum(r.time) || r.time < 0) e.push('run.time');
+      if (!isInt(r.number) || r.number < 1) e.push('run.number');
+      if (typeof r.infinite !== 'boolean') e.push('run.infinite');
+      if (!isInt(r.kills) || r.kills < 0) e.push('run.kills');
+      if (typeof r.recordBeaten !== 'boolean') e.push('run.recordBeaten');
       if (!isObj(r.visits)) e.push('run.visits');
       else {
         for (var k in r.visits) {
@@ -75,12 +79,15 @@
 
     var rec = save.records;
     if (!isObj(rec)) e.push('records');
-    else if (rec.best !== null) {
-      if (!isObj(rec.best)) e.push('records.best');
-      else {
-        if (!isInt(rec.best.portals) || rec.best.portals < 1) e.push('records.best.portals');
-        if (!isNum(rec.best.timeSec) || rec.best.timeSec < 0) e.push('records.best.timeSec');
-        if (rec.best.kills !== undefined && (!isInt(rec.best.kills) || rec.best.kills < 0)) e.push('records.best.kills');
+    else {
+      if (!isInt(rec.runs) || rec.runs < 0) e.push('records.runs');
+      if (rec.best !== null) {
+        if (!isObj(rec.best)) e.push('records.best');
+        else {
+          if (!isInt(rec.best.portals) || rec.best.portals < 1) e.push('records.best.portals');
+          if (!isNum(rec.best.timeSec) || rec.best.timeSec < 0) e.push('records.best.timeSec');
+          if (!isInt(rec.best.kills) || rec.best.kills < 0) e.push('records.best.kills');
+        }
       }
     }
     return e;
@@ -104,10 +111,37 @@
         visits: isObj(old.visits) ? clone(old.visits) : {},
         time: isNum(old.time) ? old.time : 0
       },
-      records: emptyRecords()
+      records: { best: null }      // v2-форма records: счётчик runs добавит миграция v2→v3
     };
   }
-  var MIGRATIONS = { 1: migrateV1toV2 };
+
+  // v2 (M1-02) → v3 (M1-03): счёт забега, номер забега, рекорды, флаг бесконечного режима
+  function migrateV2toV3(old) {
+    var oldRec = isObj(old.records) ? old.records : {};
+    var runs = (isInt(oldRec.runs) && oldRec.runs >= 1) ? oldRec.runs : 1;
+    var best = oldRec.best;
+    if (isObj(best)) {
+      best = {
+        portals: best.portals,
+        timeSec: best.timeSec,
+        kills: (isInt(best.kills) && best.kills >= 0) ? best.kills : 0
+      };
+    } else best = null;
+    var r = old.run || {};
+    return {
+      format: SAVE.FORMAT,
+      schema: 3,
+      savedAt: isNum(old.savedAt) ? old.savedAt : 0,
+      hero: clone(old.hero),
+      run: {
+        seed: r.seed, state: r.state, portal: r.portal, sealed: r.sealed,
+        visits: clone(r.visits || {}), time: r.time,
+        number: runs, infinite: false, kills: 0, recordBeaten: false
+      },
+      records: { best: best, runs: runs }
+    };
+  }
+  var MIGRATIONS = { 1: migrateV1toV2, 2: migrateV2toV3 };
 
   function schemaOf(obj) {
     if (!isObj(obj)) return null;
@@ -130,10 +164,11 @@
     if (schema > SAVE.SCHEMA) return { ok: false, reason: 'newer' };
     if (schema < 1) return { ok: false, reason: 'invalid' };
 
-    var cur = obj, from = null;
+    var cur = obj, from = null, original = null;
     while (schema < SAVE.SCHEMA) {
       var step = MIGRATIONS[schema];
       if (!step) return { ok: false, reason: 'no-migration' };
+      if (original === null) original = schema;
       cur = step(clone(cur));
       from = schema;
       if (!isInt(cur.schema) || cur.schema <= from) return { ok: false, reason: 'migration' };
@@ -142,7 +177,7 @@
 
     var errs = validate(cur);
     if (errs.length) return { ok: false, reason: 'invalid', errors: errs };
-    return { ok: true, save: cur, migratedFrom: from };
+    return { ok: true, save: cur, migratedFrom: original };
   }
 
   // Чтение хранилища с миграцией/бэкапом. storage: localStorage-подобный объект или null.
@@ -186,6 +221,9 @@
     var state = SAVE.STATES.indexOf(run.state) >= 0 ? run.state : 'hub';
     var records = isObj(run.records) ? clone(run.records) : emptyRecords();
     if (records.best === undefined) records.best = null;
+    if (!isInt(records.runs) || records.runs < 0) records.runs = 0;
+    var number = (isInt(run.number) && run.number >= 1) ? run.number : Math.max(1, records.runs);
+    if (records.runs < number) records.runs = number;
     return {
       format: SAVE.FORMAT,
       schema: SAVE.SCHEMA,
@@ -202,7 +240,11 @@
         portal: run.portal,
         sealed: run.sealed,
         visits: clone(run.visits || {}),
-        time: round3(run.time || 0)
+        time: round3(run.time || 0),
+        number: number,
+        infinite: !!run.infinite,
+        kills: (isInt(run.kills) && run.kills >= 0) ? run.kills : 0,
+        recordBeaten: !!run.recordBeaten
       },
       records: records
     };
@@ -250,9 +292,13 @@
     var hp = Math.max(0, Math.min(maxHp(), save.hero.hp));
     var run = Magic.Run.create(r.seed, {
       hp: r.state === 'dead' ? 0 : hp,
-      records: clone(save.records)
+      records: clone(save.records),
+      number: r.number
     });
     run.time = isNum(r.time) ? r.time : 0;
+    run.kills = r.kills;
+    run.infinite = !!r.infinite;
+    run.recordBeaten = !!r.recordBeaten;
     run.level = null;
     if (r.state === 'dead') {
       run.state = 'dead';
@@ -265,7 +311,7 @@
       run.portal = r.portal;
       run.sealed = r.sealed;
       run.visits = clone(r.visits);
-      run.scene = null;
+      run.scene = run.hub;                  // фон экрана победы — хаб
     } else {
       // hub / level → продолжение с портала №1 (визиты/прогресс порталов забега не переносим)
       run.state = 'hub';

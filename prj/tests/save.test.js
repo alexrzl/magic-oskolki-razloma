@@ -88,14 +88,17 @@ function memStorage(initial) {
   var json = JSON.stringify(snap);
   check('снимок сериализуется в JSON без циклов', typeof json === 'string' && json.length > 0, json.length + ' B');
   check('размер снимка — единицы КБ (<4 КБ)', json.length < 4096, json.length + ' B');
-  check('формат/схема/ключ: magic.save, schema 2', snap.format === Save.FORMAT && snap.schema === 2 && Save.KEY === 'magic.save');
+  check('формат/схема/ключ: magic.save, schema 3', snap.format === Save.FORMAT && snap.schema === 3 && Save.KEY === 'magic.save');
   check('hero: warrior, level 1, hp/maxHp = 100/100',
     snap.hero.classId === 'warrior' && snap.hero.level === 1 && snap.hero.hp === 100 && snap.hero.maxHp === 100,
     JSON.stringify(snap.hero));
   check('run: seed/state/portal/sealed/visits/time',
     snap.run.seed === 'save-diag' && snap.run.state === 'hub' && snap.run.portal === 1 && snap.run.sealed === 0 &&
     JSON.stringify(snap.run.visits) === '{}' && snap.run.time === 0, JSON.stringify(snap.run));
-  check('records по умолчанию: { best: null }', JSON.stringify(snap.records) === '{"best":null}');
+  check('счёт забега по умолчанию: number=1, infinite=false, kills=0, recordBeaten=false',
+    snap.run.number === 1 && snap.run.infinite === false && snap.run.kills === 0 && snap.run.recordBeaten === false,
+    JSON.stringify({ number: snap.run.number, infinite: snap.run.infinite, kills: snap.run.kills }));
+  check('records по умолчанию: { best: null, runs: 1 }', JSON.stringify(snap.records) === '{"best":null,"runs":1}');
   check('validate(snapshot) — без ошибок', Save.validate(snap).length === 0, Save.validate(snap).join(','));
 })();
 
@@ -116,7 +119,7 @@ function memStorage(initial) {
 
   // «сохранённое состояние героя/рекордов» — отличимое от дефолтного
   run.playerHp = 64;
-  run.records = { best: { portals: 2, timeSec: 300, kills: 5 } };
+  run.records = { best: { portals: 2, timeSec: 300, kills: 5 }, runs: 1 };
   run.time = 123.456789;
   var res = Save.write(storage, run, 5000);
   check('Save.write → ok/written', res.ok === true && res.status === 'written', JSON.stringify({ ok: res.ok, status: res.status }));
@@ -136,6 +139,7 @@ function memStorage(initial) {
   check('restore: герой/HP сохранены (playerHp=64, hub.player.hp=64)',
     restored.playerHp === 64 && restored.hub.player.hp === 64, 'hp=' + restored.playerHp);
   check('restore: записи рекордов перенесены', JSON.stringify(restored.records) === JSON.stringify(run.records));
+  check('restore: номер забега сохранён (забег №1)', restored.number === 1 && restored.records.runs === 1);
   check('после restore вход в портал №1 доступен', restored.enterPortal() === true && restored.state === 'level' && restored.portal === 1 &&
     restored.visits['1'] === 1);
 })();
@@ -221,8 +225,8 @@ function memStorage(initial) {
   check('снимок victory: state=victory, sealed=5, hero.hp=88', w.ok && l.status === 'ok' &&
     l.save.run.state === 'victory' && l.save.run.sealed === 5 && l.save.hero.hp === 88);
   var rr = Save.restore(l.save);
-  check('restore victory: state=victory, sealed=5, hp=88, сцена пуста',
-    rr.state === 'victory' && rr.sealed === 5 && rr.portal === 5 && rr.playerHp === 88 && rr.scene === null);
+  check('restore victory: state=victory, sealed=5, hp=88, фон — хаб',
+    rr.state === 'victory' && rr.sealed === 5 && rr.portal === 5 && rr.playerHp === 88 && rr.scene === rr.hub && !!rr.scene);
 })();
 
 // ============ 7. Повреждённый / чужой / подделанный / новый сейв ============
@@ -277,7 +281,7 @@ function memStorage(initial) {
   check('сейв будущей схемы → corrupt/newer, основной ключ не переписан', l.status === 'corrupt' && l.reason === 'newer' && s.getItem(Save.KEY) === newerRaw);
 
   // валидный сейв с рекордом (records.best) не считается битым
-  var withRec = JSON.parse(JSON.stringify(good)); withRec.records = { best: { portals: 3, timeSec: 120.5, kills: 17 } };
+  var withRec = JSON.parse(JSON.stringify(good)); withRec.records = { best: { portals: 3, timeSec: 120.5, kills: 17 }, runs: 2 };
   check('validate: records.best валиден', Save.validate(withRec).length === 0, Save.validate(withRec).join(','));
   var badRec = JSON.parse(JSON.stringify(withRec)); badRec.records.best.portals = 0;
   check('validate: records.best.portals<1 отклоняется', Save.validate(badRec).indexOf('records.best.portals') >= 0);
@@ -314,16 +318,17 @@ function memStorage(initial) {
   var rawV1 = JSON.stringify(v1);
   var s = memStorage(); s.setItem(Save.KEY, rawV1);
   var l = Save.load(s);
-  check('v1→v2: status ok, migratedFrom=1, schema=2', l.status === 'ok' && l.migratedFrom === 1 && l.save.schema === 2,
+  check('v1→v3: status ok, migratedFrom=1, schema=3', l.status === 'ok' && l.migratedFrom === 1 && l.save.schema === 3,
     'status=' + l.status + ' from=' + l.migratedFrom);
-  check('v1→v2: seed/portal/sealed/visits/time/hero.hp перенесены', l.save.run.seed === 'legacy-seed-7' &&
+  check('v1→v3: seed/portal/sealed/visits/time/hero.hp перенесены', l.save.run.seed === 'legacy-seed-7' &&
     l.save.run.portal === 3 && l.save.run.sealed === 2 && l.save.run.visits['2'] === 1 &&
     l.save.run.time === 321.5 && l.save.hero.hp === 70, JSON.stringify(l.save.run));
-  check('v1→v2: hero/records получили значения по умолчанию',
+  check('v1→v3: hero/счёт/records получили значения по умолчанию',
     l.save.hero.classId === 'warrior' && l.save.hero.maxHp === 100 && l.save.hero.level === 1 &&
-    JSON.stringify(l.save.records) === '{"best":null}');
-  check('v1→v2: сырой старый сейв сохранён в magic.save.backup (не потерян)', s.getItem(Save.BACKUP_KEY) === rawV1);
-  check('v1→v2: основной ключ переписан в v2', JSON.parse(s.getItem(Save.KEY)).schema === 2 && l.rewritten === true && l.backupOk === true);
+    JSON.stringify(l.save.records) === '{"best":null,"runs":1}' && l.save.run.number === 1 &&
+    l.save.run.infinite === false && l.save.run.kills === 0 && l.save.run.recordBeaten === false);
+  check('v1→v3: сырой старый сейв сохранён в magic.save.backup (не потерян)', s.getItem(Save.BACKUP_KEY) === rawV1);
+  check('v1→v3: основной ключ переписан в v3', JSON.parse(s.getItem(Save.KEY)).schema === 3 && l.rewritten === true && l.backupOk === true);
   var again = Save.load(s);
   check('повторная загрузка после миграции: ok без migratedFrom', again.status === 'ok' && !again.migratedFrom && again.save.run.seed === 'legacy-seed-7');
 
@@ -335,7 +340,7 @@ function memStorage(initial) {
   var v1big = JSON.parse(rawV1); v1big.playerHp = 500; v1big.state = 'dead';
   var s2 = memStorage(); s2.setItem(Save.KEY, JSON.stringify(v1big));
   var l2 = Save.load(s2);
-  check('v1→v2: hp>max клампится к 100; состояния dead сохраняется', l2.status === 'ok' && l2.save.hero.hp === 100 && l2.save.run.state === 'dead');
+  check('v1→v3: hp>max клампится к 100; состояния dead сохраняется', l2.status === 'ok' && l2.save.hero.hp === 100 && l2.save.run.state === 'dead');
   var r2 = Save.restore(l2.save);
   check('restore мигрированного dead: state=dead', r2.state === 'dead' && r2.sealed === 2 && r2.portal === 3);
 
@@ -343,6 +348,39 @@ function memStorage(initial) {
   var s3 = memStorage(); s3.setItem(Save.KEY, JSON.stringify({ version: 1, seed: '', portal: 0 }));
   var l3 = Save.load(s3);
   check('v1 с невалидными полями → corrupt/invalid', l3.status === 'corrupt' && l3.reason === 'invalid');
+})();
+
+// ============ 9b. Миграция v2 (M1-02) → v3 (M1-03: счёт/рекорды/бесконечный режим) ============
+(function () {
+  var v2 = {
+    format: Save.FORMAT, schema: 2, savedAt: 1700000000000,
+    hero: { classId: 'warrior', level: 1, hp: 70, maxHp: 100 },
+    run: { seed: 'v2-seed', state: 'hub', portal: 3, sealed: 2, visits: { '1': 1, '2': 1 }, time: 42.5 },
+    records: { best: { portals: 2, timeSec: 300, kills: 5 } }
+  };
+  var rawV2 = JSON.stringify(v2);
+  var s = memStorage(); s.setItem(Save.KEY, rawV2);
+  var l = Save.load(s);
+  check('v2→v3: status ok, migratedFrom=2, schema=3', l.status === 'ok' && l.migratedFrom === 2 && l.save.schema === 3,
+    'status=' + l.status + ' from=' + l.migratedFrom);
+  check('v2→v3: данные M1-02 перенесены (seed/hero/run/records.best)',
+    l.save.run.seed === 'v2-seed' && l.save.hero.hp === 70 && l.save.run.portal === 3 && l.save.run.sealed === 2 &&
+    l.save.run.time === 42.5 && l.save.records.best.portals === 2 && l.save.records.best.kills === 5);
+  check('v2→v3: новые поля по умолчанию (number=1, infinite=false, kills=0, recordBeaten=false, runs=1)',
+    l.save.run.number === 1 && l.save.run.infinite === false && l.save.run.kills === 0 &&
+    l.save.run.recordBeaten === false && l.save.records.runs === 1,
+    JSON.stringify({ n: l.save.run.number, inf: l.save.run.infinite, runs: l.save.records.runs }));
+  check('v2→v3: сырой v2 в magic.save.backup, основной ключ переписан в v3',
+    s.getItem(Save.BACKUP_KEY) === rawV2 && JSON.parse(s.getItem(Save.KEY)).schema === 3);
+
+  var bestNoKills = JSON.parse(rawV2); bestNoKills.records.best = { portals: 2, timeSec: 300 };
+  var s2 = memStorage(); s2.setItem(Save.KEY, JSON.stringify(bestNoKills));
+  var l2 = Save.load(s2);
+  check('v2→v3: records.best без kills получает kills=0 и проходит валидацию v3',
+    l2.status === 'ok' && l2.save.records.best.kills === 0, l2.status + ' ' + (l2.errors || l2.reason || ''));
+  var rr = Save.restore(l2.save);
+  check('v2→v3 restore: портал №1, hp=70, рекорд перенесён',
+    rr.state === 'hub' && rr.portal === 1 && rr.sealed === 0 && rr.playerHp === 70 && rr.records.best.timeSec === 300 && rr.number === 1);
 })();
 
 // ============ 10. Идемпотентность: двойная запись подряд ============

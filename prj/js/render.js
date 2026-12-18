@@ -772,7 +772,11 @@
       ctx.fillStyle = P.ui.textDim;
       ctx.textAlign = 'left';
       var scene = sim.hub ? 'Междумирье' : 'Портал №' + (ui.portal || 1);
-      var sealTxt = ' · запечатано ' + (ui.sealed || 0) + '/' + ((ui.totalPortals || 5));
+      var sealTotal = ui.totalPortals || 5;
+      // бесконечный режим (M1-03): запечатано больше 5 — без знаменателя, с пометкой режима
+      var sealTxt = ui.sealed > sealTotal
+        ? ' · запечатано ' + ui.sealed + ' · бесконечный режим'
+        : ' · запечатано ' + (ui.sealed || 0) + '/' + sealTotal;
       ctx.fillText(scene + sealTxt + ' · ' + Math.round(ui.fps) + ' fps', 12, 20);
       // подсказка взаимодействия
       if (ui.hint) {
