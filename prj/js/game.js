@@ -298,7 +298,7 @@
     }
 
     // Экран победы по specs/screen-victory.md: панель 480×320, счёт (время/убито),
-    // рекорд с золотой пометкой при побитии, кнопки «Новый забег» / «Бесконечный режим».
+    // рекорд с янтарной подсветкой при побитии (правило 4 палитры), кнопки «Новый забег» / «Бесконечный режим».
     function victoryButton(ctx, r, label, hot) {
       ctx.fillStyle = P.umbra.wallSide;            // #171310
       ctx.strokeStyle = hot ? P.amber.flame : P.ui.frame;  // hover — #FFB347
@@ -359,7 +359,7 @@
       ctx.textAlign = 'center';
       ctx.font = '13px "Inter","IBM Plex Sans",system-ui,sans-serif';
       if (vs.recordBeaten && vs.record) {
-        ctx.fillStyle = P.gold.base;     // #E8B923 — только число рекорда при побитии
+        ctx.fillStyle = P.amber.core;    // #FFE3B3 — число побитого рекорда (M1-04; правило 4: золото — только деньги/лут)
         ctx.fillText('★ Рекорд побит: ' + vs.record.portals + ' порт. · ' + fmtTime(vs.record.timeSec), cx, r.y + 224);
       } else if (vs.record) {
         ctx.fillStyle = P.ui.textDim;
