@@ -231,5 +231,67 @@ function sealCurrentPortal(run) {
     a.enemies[0].hp === b.enemies[0].hp && a.enemies[0].hp === p3.hp);
 })();
 
+// ---------- 8. Факелы — внешние объекты (blocked) ----------
+(function () {
+  var PG = Magic.ProcGen;
+  var okBlock = true, okConn = true, okDet = true, okHub = true;
+  var seeds = ['alpha-2026', 'magic-m0', '12345', 'ratnik', 'torch-guard'];
+  for (var s = 0; s < seeds.length; s++) {
+    var m = PG.generate(seeds[s]);
+    var blockedCount = 0, torchCount = 0;
+    for (var i = 0; i < m.torches.length; i++) {
+      var tc = m.torches[i];
+      var isEntry = tc.x === m.entry.x && tc.y === m.entry.y;
+      var isGoal = tc.x === m.goal.x && tc.y === m.goal.y;
+      var bl = !!m.blocked[tc.y * m.w + tc.x];
+      if (bl) blockedCount++;
+      if (!isEntry && !isGoal && !bl) torchCount++; // факел не на входе/цели обязан блокировать
+    }
+    if (torchCount !== 0) okBlock = false;
+    if (m.blocked[m.entry.y * m.w + m.entry.x] || m.blocked[m.goal.y * m.w + m.goal.x]) okBlock = false;
+    // маршрут вход->цель существует и не проходит по blocked
+    var path = PG.bfsPath(m, m.entry.x, m.entry.y, m.goal.x, m.goal.y);
+    if (!path) okConn = false;
+    else for (var pi = 0; pi < path.length; pi++)
+      if (m.blocked[path[pi].y * m.w + path[pi].x]) okConn = false;
+    // спавны врагов и страж не на блокированных клетках
+    for (var ei = 0; ei < m.enemySpawns.length; ei++)
+      if (m.blocked[m.enemySpawns[ei].y * m.w + m.enemySpawns[ei].x]) okConn = false;
+    if (m.guardianSpawn && m.blocked[m.guardianSpawn.y * m.w + m.guardianSpawn.x]) okConn = false;
+    // детерминированность
+    var m2 = PG.generate(seeds[s]);
+    if (m.blocked.join('') !== m2.blocked.join('')) okDet = false;
+  }
+  var hm = PG.generateHub('hub-torch-1');
+  for (var hi = 0; hi < hm.torches.length; hi++)
+    if (!hm.blocked[hm.torches[hi].y * hm.w + hm.torches[hi].x]) okHub = false;
+  if (hm.blocked[hm.entry.y * hm.w + hm.entry.x] || hm.blocked[hm.goal.y * hm.w + hm.goal.x]) okHub = false;
+  check('факелы блокируют клетку, кроме входа и цели', okBlock);
+  check('маршрут вход→цель обходит блокировки; спавны вне них', okConn);
+  check('hub: все факелы — препятствия, вход/портал свободны', okHub);
+  check('blocked детерминирован по сидy', okDet);
+})();
+
+// ---------- 9. Вход в портал: подсказка/E с соседней клетки, автовход на клетке портала ----------
+(function () {
+  var run = Run.create('portal-ux-1');
+  var hub = run.hub, g = hub.map.goal;
+  // соседняя клетка (манхэттен 1) — atHubPortal true, вход по E возможен
+  place(hub, g.x - 1, g.y);
+  var nearOk = run.atHubPortal();
+  var enterFromNear = run.enterPortal();
+  check('портал: соседняя клетка даёт подсказку/E и вход', nearOk && enterFromNear && run.state === 'level');
+  // две клетки — не у портала
+  var run2 = Run.create('portal-ux-2');
+  place(run2.hub, run2.hub.map.goal.x - 2, run2.hub.map.goal.y);
+  check('портал: на 2 клетки подсказки нет', !run2.atHubPortal());
+  // встал на клетку портала — автовход при tick
+  var run3 = Run.create('portal-ux-3');
+  place(run3.hub, run3.hub.map.goal.x, run3.hub.map.goal.y);
+  run3.hub.player.moveT = 1;
+  run3.tick(1 / 60);
+  check('портал: встал на клетку — автовход', run3.state === 'level');
+})();
+
 console.log(failures === 0 ? '\nALL RUN CHECKS PASSED' : '\nFAILURES: ' + failures);
 process.exit(failures === 0 ? 0 : 1);

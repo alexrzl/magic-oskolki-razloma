@@ -207,15 +207,36 @@
     // не спавним врагов на входе
     enemies = enemies.filter(function (e) { return dist[idx(w, e.x, e.y)] >= 4; });
 
+    // Факелы — внешние объекты движка (decision-log 2026-12-13)
+    var blocked = buildBlocked(w, h, t, torches, entry, goal);
+    enemies = enemies.filter(function (e) { return !blocked[idx(w, e.x, e.y)]; });
+    // досыпаем свиту у цели, если фильтр убрал goalGuard-спавны (детерминированно)
+    var nearGoalCount = 0;
+    for (var gi0 = 0; gi0 < enemies.length; gi0++)
+      if (Math.abs(enemies[gi0].x - goal.x) + Math.abs(enemies[gi0].y - goal.y) <= 3) nearGoalCount++;
+    var gdirs = [[-1, 0], [1, 0], [0, -1], [0, 1], [-1, -1], [1, 1], [1, -1], [-1, 1]];
+    for (var gd = 0; gd < gdirs.length && nearGoalCount < P.goalGuard; gd++) {
+      var gx2 = goal.x + gdirs[gd][0], gy2 = goal.y + gdirs[gd][1];
+      if (gx2 < 1 || gy2 < 1 || gx2 >= w - 1 || gy2 >= h - 1) continue;
+      if (t[idx(w, gx2, gy2)] !== FLOOR || blocked[idx(w, gx2, gy2)]) continue;
+      var dup = false;
+      for (var ei = 0; ei < enemies.length; ei++)
+        if (enemies[ei].x === gx2 && enemies[ei].y === gy2) { dup = true; break; }
+      if (dup) continue;
+      enemies.push({ x: gx2, y: gy2 });
+      nearGoalCount++;
+    }
+
     // Каменный страж (docs/02-content.md): элита у Ядра, всегда присутствует.
     // Ищем свободную проходимую клетку в окрестности Ядра (8-соседи, затем радиус 2).
-    var guardian = findGuardianCell(t, w, h, goal, enemies);
+    var guardian = findGuardianCell(t, w, h, goal, enemies, blocked);
 
     return {
       seed: String(seed),
       seedU32: baseU32,
       w: w, h: h,
       tiles: t,
+      blocked: blocked,
       entry: entry,
       goal: goal,
       core: { x: goal.x, y: goal.y },
@@ -233,13 +254,14 @@
   var DIAG = [[1, 1], [1, -1], [-1, 1], [-1, -1]];
   var RING2 = [[2, 0], [-2, 0], [0, 2], [0, -2], [2, 2], [2, -2], [-2, 2], [-2, -2]];
 
-  function findGuardianCell(t, w, h, goal, taken) {
+  function findGuardianCell(t, w, h, goal, taken, blocked) {
     var rings = [ORTHO, DIAG, RING2];
     for (var r = 0; r < rings.length; r++) {
       for (var i = 0; i < rings[r].length; i++) {
         var cx = goal.x + rings[r][i][0], cy = goal.y + rings[r][i][1];
         if (cx < 0 || cy < 0 || cx >= w || cy >= h) continue;
         if (t[idx(w, cx, cy)] !== FLOOR) continue;
+        if (blocked && blocked[idx(w, cx, cy)]) continue;
         var clash = false;
         for (var k = 0; k < taken.length; k++) {
           if (taken[k].x === cx && taken[k].y === cy) { clash = true; break; }
@@ -274,12 +296,14 @@
     var goal = { x: 20, y: 8 };
     var torchCells = [[6, 5], [6, 11], [18, 5], [18, 11], [12, 8]];
     var torches = torchCells.map(function (c) { return { x: c[0], y: c[1] }; });
+    var blocked = buildBlocked(w, h, tiles, torches, entry, goal);
 
     return {
       seed: String(seed),
       seedU32: RNG.seedToU32(seed),
       w: w, h: h,
       tiles: tiles,
+      blocked: blocked,
       entry: entry,
       goal: goal,
       core: null,
@@ -302,7 +326,52 @@
 
   function isWalkable(map, x, y) {
     if (x < 0 || y < 0 || x >= map.w || y >= map.h) return false;
-    return map.tiles[y * map.w + x] === FLOOR;
+    var i = y * map.w + x;
+    if (map.tiles[i] !== FLOOR) return false;
+    return !(map.blocked && map.blocked[i]);
+  }
+
+  // достижимость a->b с учётом блокировок (для guard-проверки связности)
+  function reachableWithBlocked(t, blocked, w, h, a, b) {
+    var seen = new Uint8Array(w * h);
+    var target = idx(w, b.x, b.y);
+    var q = [idx(w, a.x, a.y)];
+    seen[q[0]] = 1;
+    for (var head = 0; head < q.length; head++) {
+      var cur = q[head];
+      if (cur === target) return true;
+      var cx = cur % w, cy = (cur / w) | 0;
+      for (var d = 0; d < 4; d++) {
+        var nx = cx + DIRS4[d][0], ny = cy + DIRS4[d][1];
+        if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
+        var ni = ny * w + nx;
+        if (t[ni] !== FLOOR || blocked[ni] || seen[ni]) continue;
+        seen[ni] = 1; q.push(ni);
+      }
+    }
+    return false;
+  }
+
+  // Факелы — внешние объекты: их клетки блокируют проход, кроме входа
+  // (обратный портал) и цели (Ядро/портал). Если блокировка разрывает маршрут
+  // вход->цель, снимаем блокировки с факелов (детерминированно, с конца списка).
+  function buildBlocked(w, h, t, torches, entry, goal) {
+    var blocked = new Uint8Array(w * h);
+    for (var i = 0; i < torches.length; i++) {
+      var tc = torches[i];
+      if (tc.x === entry.x && tc.y === entry.y) continue;
+      if (tc.x === goal.x && tc.y === goal.y) continue;
+      blocked[idx(w, tc.x, tc.y)] = 1;
+    }
+    var guard = 0;
+    while (!reachableWithBlocked(t, blocked, w, h, entry, goal) && guard < torches.length) {
+      for (var j = torches.length - 1; j >= 0; j--) {
+        var k = idx(w, torches[j].x, torches[j].y);
+        if (blocked[k]) { blocked[k] = 0; break; }
+      }
+      guard++;
+    }
+    return blocked;
   }
 
   // путь BFS между двумя проходимыми клетками (null если недостижим)
@@ -321,7 +390,7 @@
         var nx = cx + DIRS4[d][0], ny = cy + DIRS4[d][1];
         if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
         var ni = ny * w + nx;
-        if (map.tiles[ni] === FLOOR && prev[ni] === -2) { prev[ni] = cur; q.push(ni); }
+        if (isWalkable(map, nx, ny) && prev[ni] === -2) { prev[ni] = cur; q.push(ni); }
       }
     }
     if (prev[target] === -2) return null;
