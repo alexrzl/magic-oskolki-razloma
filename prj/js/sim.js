@@ -89,6 +89,11 @@
       hurtFlash: 0,
       dyingT: 0
     };
+    // M2-01: бонусы экипировки (оружие → урон, доспех → броня, амулет → крит %)
+    var mods = opts.mods || {};
+    sim.player.damage = BALANCE.player.damage + (typeof mods.damage === 'number' ? mods.damage : 0);
+    sim.player.armor = typeof mods.armor === 'number' ? mods.armor : 0;
+    sim.player.crit = typeof mods.crit === 'number' ? mods.crit : 0;
 
     for (var i = 0; i < map.enemySpawns.length; i++) {
       var sp = map.enemySpawns[i];
@@ -285,7 +290,7 @@
       var cd = Math.sqrt(dist2(c.x, c.y, p.x, p.y));
       if (cd <= B.range) {
         var cdot = cd === 0 ? 1 : (cdx * p.dir[0] + cdy * p.dir[1]) / cd;
-        if (cdot >= B.arcCos) hitCore(sim, B.damage);
+        if (cdot >= B.arcCos) hitCore(sim, rollPlayerDamage(sim));
       }
     }
   }
@@ -343,8 +348,20 @@
     }
   }
 
+  // Урон удара героя: базовый урон + бонус оружия; шанс крита (sim.player.crit, %) → ×2.
+  function rollPlayerDamage(sim) {
+    var p = sim.player;
+    var dmg = (typeof p.damage === 'number') ? p.damage : BALANCE.player.damage;
+    var crit = (typeof p.crit === 'number') ? p.crit : 0;
+    if (crit > 0) {
+      if (!sim.critRng) sim.critRng = Magic.RNG.makeRng(String(sim.seed) + ':crit');
+      if (sim.critRng.next() * 100 < crit) { dmg *= 2; sim.log('crit', { dmg: dmg }); }
+    }
+    return dmg;
+  }
+
   function hitEnemy(sim, e) {
-    e.hp -= BALANCE.player.damage;
+    e.hp -= rollPlayerDamage(sim);
     e.hurtFlash = 0.15;
     sim.log('enemyHit', { id: e.id, hp: e.hp });
     if (e.hp <= 0) {
@@ -358,9 +375,11 @@
     var p = sim.player;
     if (sim.state !== 'playing') return;
     if (p.state === 'dying' || p.state === 'dead') return;
-    p.hp -= amount;
+    var armor = (typeof p.armor === 'number') ? p.armor : 0;
+    var actual = Math.max(1, amount - armor);
+    p.hp -= actual;
     p.hurtFlash = 0.2;
-    sim.log('playerHit', { dmg: amount, hp: Math.max(0, p.hp) });
+    sim.log('playerHit', { dmg: actual, raw: amount, hp: Math.max(0, p.hp) });
     if (p.hp <= 0) {
       p.hp = 0;
       p.state = 'dying'; p.dyingT = 0;

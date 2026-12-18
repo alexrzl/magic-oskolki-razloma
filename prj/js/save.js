@@ -7,7 +7,7 @@
 
   var SAVE = {
     FORMAT: 'magic-oskolki-razloma/save',
-    SCHEMA: 3,                        // v1 — плоский run (M1-01), v2 — конверт M1-02, v3 — счёт/рекорды/бесконечный (M1-03)
+    SCHEMA: 4,                        // v1 — плоский run (M1-01), v2 — конверт M1-02, v3 — счёт/рекорды (M1-03), v4 — золото/экипировка (M2-01)
     KEY: 'magic.save',                // основной ключ localStorage
     BACKUP_KEY: 'magic.save.backup',  // сырой старый сейв, перенесённый миграцией
     BROKEN_KEY: 'magic.save.broken',  // сырой повреждённый/чужой сейв
@@ -54,6 +54,23 @@
       if (!isNum(h.hp) || h.hp < 0) e.push('hero.hp');
       if (!isNum(h.maxHp) || h.maxHp <= 0) e.push('hero.maxHp');
       else if (isNum(h.hp) && h.hp > h.maxHp) e.push('hero.hp>max');
+      if (!isInt(h.gold) || h.gold < 0) e.push('hero.gold');
+      if (!isObj(h.equipment)) e.push('hero.equipment');
+      else {
+        var slots = ['weapon', 'armor', 'amulet'];
+        var rarities = (Magic.Loot && Magic.Loot.RARITIES) || ['common', 'magic', 'rare', 'legendary'];
+        for (var si = 0; si < slots.length; si++) {
+          var slot = slots[si];
+          var item = h.equipment[slot];
+          if (item === null) continue;
+          if (!isObj(item)) { e.push('hero.equipment.' + slot); continue; }
+          if (item.slot !== slot) e.push('hero.equipment.' + slot + '.slot');
+          if (rarities.indexOf(item.rarity) < 0) e.push('hero.equipment.' + slot + '.rarity');
+          if (typeof item.name !== 'string' || !item.name) e.push('hero.equipment.' + slot + '.name');
+          if (!isInt(item.portal) || item.portal < 1) e.push('hero.equipment.' + slot + '.portal');
+          if (!isNum(item.value) || item.value <= 0) e.push('hero.equipment.' + slot + '.value');
+        }
+      }
     }
 
     var r = save.run;
@@ -141,7 +158,21 @@
       records: { best: best, runs: runs }
     };
   }
-  var MIGRATIONS = { 1: migrateV1toV2, 2: migrateV2toV3 };
+  // v3 (M1-03) → v4 (M2-01): золото и экипировка героя
+  function migrateV3toV4(old) {
+    var h = clone(old.hero);
+    h.gold = 0;
+    h.equipment = { weapon: null, armor: null, amulet: null };
+    return {
+      format: SAVE.FORMAT,
+      schema: 4,
+      savedAt: isNum(old.savedAt) ? old.savedAt : 0,
+      hero: h,
+      run: clone(old.run),
+      records: clone(old.records)
+    };
+  }
+  var MIGRATIONS = { 1: migrateV1toV2, 2: migrateV2toV3, 3: migrateV3toV4 };
 
   function schemaOf(obj) {
     if (!isObj(obj)) return null;
@@ -224,15 +255,20 @@
     if (!isInt(records.runs) || records.runs < 0) records.runs = 0;
     var number = (isInt(run.number) && run.number >= 1) ? run.number : Math.max(1, records.runs);
     if (records.runs < number) records.runs = number;
+    var h = (run.hero && typeof run.hero === 'object') ? run.hero : {};
+    var eq = (h.equipment && typeof h.equipment === 'object') ? h.equipment : {};
+    var heroLevel = (isInt(h.level) && h.level >= 1) ? h.level : ((isInt(run.heroLevel) && run.heroLevel >= 1) ? run.heroLevel : 1);
     return {
       format: SAVE.FORMAT,
       schema: SAVE.SCHEMA,
       savedAt: typeof now === 'number' ? now : Date.now(),
       hero: {
-        classId: 'warrior',
-        level: isInt(run.heroLevel) && run.heroLevel >= 1 ? run.heroLevel : 1,
+        classId: (typeof h.classId === 'string' && h.classId) ? h.classId : 'warrior',
+        level: heroLevel,
         hp: heroHpOf(run),
-        maxHp: maxHp()
+        maxHp: maxHp(),
+        gold: (isInt(h.gold) && h.gold >= 0) ? h.gold : 0,
+        equipment: { weapon: eq.weapon || null, armor: eq.armor || null, amulet: eq.amulet || null }
       },
       run: {
         seed: String(run.seed),
@@ -293,7 +329,13 @@
     var run = Magic.Run.create(r.seed, {
       hp: r.state === 'dead' ? 0 : hp,
       records: clone(save.records),
-      number: r.number
+      number: r.number,
+      hero: {
+        classId: save.hero.classId,
+        level: save.hero.level,
+        gold: save.hero.gold,
+        equipment: clone(save.hero.equipment)
+      }
     });
     run.time = isNum(r.time) ? r.time : 0;
     run.kills = r.kills;

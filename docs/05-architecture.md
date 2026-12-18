@@ -48,3 +48,14 @@
 - **Запечатывание:** эффект не блокирует движение героя (`sim.inputMove` разрешён в `playing` и `sealing`, `sim.step` в sealing продолжает `stepPlayer`), но новые атаки запрещены (`inputAttack` — только `playing`), а `run.exitReverse` при `sealing`/`sealed` возвращает `false` (обратный портал закрыт).
 - **Цикл:** `requestAnimationFrame(loop)` — в начале тела `loop` (разовое исключение в кадре не убивает игровой цикл). При `startRun`/`continueSaved`/`startInfinite`/«Сохранить и выйти» `mousePath` сбрасывается (защита от «залипшего» маршрута между экранами).
 - **Подсказка HUD (6 с):** «WASD/стрелки — шаг на клетку · ЛКМ — идти к клетке / удар по смежному · E — портал · Space — атака · Esc — пауза».
+
+
+## Лут и экипировка (M2-01, `prj/js/loot.js`)
+
+- **Предмет:** `{slot:'weapon'|'armor'|'amulet', rarity:'common'|'magic'|'rare'|'legendary', name, portal, value}`. Слот задаёт стат: weapon → `damage`, armor → `armor` (плоское снижение урона, мин. 1), amulet → `crit` (%, ×2 урон). Цвета редкости — `P.rarity` (common/magic/rare/legendary).
+- **Формулы (черновик, decision-log):** `BASE={weapon:2,armor:2,amulet:1.5}`; `valueFor = round(BASE × mult(rarity) × (1+0.6·(N−1)))` (крит — до десятых); `mult`: common 1.0 / magic 1.5 / rare 2.2 / legendary 3.2. Веса редкостей: common 60−5k, magic 30, rare 8+3k, legendary 2+2k, `k=min(9,N−1)`. `salvageValue = round(salvageBase × (1+0.25·(N−1)))` (2/5/11/25).
+- **Добыча:** `Loot.generateBundle(seed, portal)` — `bundleCount = 2+floor((N−1)/2)` предметов; сид = `Run.levelSeed(seed, portal, visit) + ':loot'`; `Math.random` не используется. `Loot.applySealLoot(hero, seed, portal)` вызывается в `finishSeal`: лучший предмет в слоте (isBetter: value, затем редкость) надевается, снятые/лишние → золото; результат в `run.lastLoot`, событие `loot`.
+- **Герой:** `run.hero = {classId,level,gold,equipment:{weapon,armor,amulet}}`; `Run.create(seed,{hero})` клонирует; `startRun` передаёт hero прошлого забега (золото/экипировка переносятся); `run.enterPortal`/`buildHub` передают `mods = Loot.equipmentStats(equipment)` в `Sim.createRun`.
+- **Бой:** `createRun(seed,{mods})`: `player.damage=BASE+mods.damage`, `player.armor=mods.armor`, `player.crit=mods.crit`; урон в `hitEnemy/hitCore`; броня `actual=max(1,amount−armor)` в `applyDamageToPlayer` (лог `playerHit {dmg:actual, raw}`); крит — `RNG(seed+':crit')` при crit>0, ×2.
+- **Сейв v4:** `hero.gold` и `hero.equipment` в снимке; валидация предмета; миграция v3→v4 (gold=0, слоты null, бэкап v3 в `magic.save.backup`); `restore` передаёт hero в `Run.create`.
+- **UI:** `render.drawHud` — справа сверху «Золото: N» и 3 слота (имя, +value, цвет редкости); `game.js` — `ui.gold/ui.equipment/ui.lastLootShown`, тост «Добыча: надето N · продано M · +G золота».
