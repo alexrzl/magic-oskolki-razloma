@@ -179,7 +179,8 @@
       if (!mousePath.length) { mousePath = null; return; } // дошли
       var nxt = mousePath[0];
       var dx = nxt.x - p.x, dy = nxt.y - p.y;
-      if (Math.abs(dx) + Math.abs(dy) !== 1 || !scene.tileFree(nxt.x, nxt.y)) { mousePath = null; return; }
+      // Запрос владельца: клетка с призывным зверем проходима — герой меняется с ним местами
+      if (Math.abs(dx) + Math.abs(dy) !== 1 || !scene.canHeroEnter(nxt.x, nxt.y)) { mousePath = null; return; }
       scene.inputMove(dx, dy);
       mousePath.shift();
     }

@@ -273,6 +273,26 @@
       return true;
     };
 
+    // Запрос владельца 2026-12-19: призывной зверь всегда пропускает героя.
+    // petAt — питомец на клетке; canHeroEnter — герой может шагнуть (стена/враги/Ядро — нет,
+    // питомец — да: в stepPlayer происходит обмен местами, эффект «герой прошёл сквозь зверя»).
+    sim.petAt = function (x, y) {
+      for (var i = 0; i < sim.pets.length; i++) {
+        var pet = sim.pets[i];
+        if (pet.state !== 'dead' && pet.x === x && pet.y === y) return pet;
+      }
+      return null;
+    };
+    sim.canHeroEnter = function (x, y) {
+      if (!Magic.ProcGen.isWalkable(map, x, y)) return false;
+      if (sim.core && sim.core.state !== 'dead' && sim.core.x === x && sim.core.y === y) return false;
+      for (var i = 0; i < sim.enemies.length; i++) {
+        var e = sim.enemies[i];
+        if (e.state !== 'dead' && e.state !== 'dying' && e.x === x && e.y === y) return false;
+      }
+      return true;
+    };
+
     sim.step = function (dt) {
       if (dt > 0.1) dt = 0.1;
       sim.time += dt;
@@ -379,6 +399,17 @@
         p.dir = d;
         var nx = p.x + d[0], ny = p.y + d[1];
         if (Magic.ProcGen.isWalkable(sim.map, nx, ny)) {
+          var passPet = sim.petAt(nx, ny);
+          if (passPet) {
+            // Запрос владельца: зверь пропускает героя — обмен местами. Оба визуально
+            // скользят навстречу: герой на клетку зверя, зверь на прежнюю клетку героя.
+            passPet.fromX = nx; passPet.fromY = ny;
+            passPet.x = p.x; passPet.y = p.y;
+            passPet.moveT = 0; passPet.moveDur = 1 / B.speed;
+            passPet.dir = [-d[0], -d[1]];
+            passPet.path = null; passPet.repathT = 0;
+            sim.log('petSwap', { id: passPet.id, kind: passPet.kind });
+          }
           beginStep(p, nx, ny, B.speed);
           p.state = 'walk';
         } else {
