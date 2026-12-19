@@ -224,7 +224,9 @@
       if (ev.code === 'Digit1' || ev.code === 'Digit2' || ev.code === 'Digit3') {
         var slotPick = Number(ev.code.slice(-1)) - 1;
         run.selectedAbility = slotPick;              // запомнить выбранную способность для ПКМ/Z
-        if (!scene.hub) scene.useAbility(slotPick);
+        // Запрос владельца: у Мага/Призывателя переключение только запоминает способность,
+        // без немедленного каста (каст — ПКМ / Z / Я). У Воина 1–3 по-прежнему кастуют сразу.
+        if (!scene.hub && !powerClass(scene.player.classId)) scene.useAbility(slotPick);
         ev.preventDefault();
       }
       if (keyIsPower(ev)) {
@@ -286,7 +288,7 @@
         for (var ai = 0; ai < 3; ai++) {
           if (inRect(ev.clientX, ev.clientY, render.abilityRect(ai))) {
             run.selectedAbility = ai;
-            if (!scene.hub) scene.useAbility(ai);
+            if (!scene.hub && !powerClass(scene.player.classId)) scene.useAbility(ai);
             return;
           }
         }

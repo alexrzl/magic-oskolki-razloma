@@ -496,7 +496,9 @@
       var dmgC = p.damage * ab.damageMul;
       for (var k = 0; k < targets.length; k++) {
         var te = targets[k];
-        damageEnemy(sim, te, Math.max(1, Math.round(dmgC)), 'lightning');
+        var dmgL = Math.max(1, Math.round(dmgC));
+        if (te === sim.core) hitCore(sim, dmgL);                 // цепь бьёт и Ядро
+        else damageEnemy(sim, te, dmgL, 'lightning');
         pts.push({ x: te.x, y: te.y });
         dmgC *= ab.falloff;
       }
@@ -514,6 +516,7 @@
   }
 
   // Цепь молний: ближайшая живая цель в firstRange, затем до jumps целей в jumpRange.
+  // Цели — враги И Ядро (раньше цепь искала только врагов и не работала, когда оставалось одно Ядро).
   function chainTargets(sim, ab) {
     var p = sim.player;
     var out = [], used = [];
@@ -526,6 +529,11 @@
         var d2v = dist2(e.x, e.y, fromX, fromY);
         if (d2v > range * range) continue;
         if (d2v < bd || (d2v === bd && best && e.id < best.id)) { bd = d2v; best = e; }
+      }
+      var c = sim.core;
+      if (c && c.state !== 'dead' && c.state !== 'dying' && used.indexOf(c.id) < 0) {
+        var cd2 = dist2(c.x, c.y, fromX, fromY);
+        if (cd2 <= range * range && cd2 < bd) { bd = cd2; best = c; }
       }
       return best;
     }
