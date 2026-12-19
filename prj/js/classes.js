@@ -70,7 +70,7 @@
 
   // Опыт: всего 20·(уровень²−1) → до 2-го уровня 60, до 3-го 160, до 4-го 300.
   // За убийство и за печать портала; уровень и опыт — часть профиля героя (переживают смерть/новый забег).
-  var XP = { ratnik: 6, guardian: 20, seal: 15 };
+  var XP = { ratnik: 6, guardian: 20, spider: 8, imp: 10, wolf: 8, wraith: 12, salamander: 10, seal: 15 };
 
   function isClass(id) { return CLASS_IDS.indexOf(id) >= 0; }
   function get(id) { return isClass(id) ? CLASSES[id] : null; }

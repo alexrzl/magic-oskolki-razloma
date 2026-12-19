@@ -162,18 +162,24 @@
         }
       }
     }
+    function projectileCol(prj) {
+      if (prj.kind === 'frost') return { main: P.ice.light, trail: P.ice.base };
+      if (prj.kind === 'shard') return { main: P.crystal.light, trail: P.crystal.base };
+      if (prj.kind === 'impFire') return { main: P.amber.flame, trail: P.amber.mid };
+      return { main: P.amber.core, trail: P.amber.flame };
+    }
     function drawProjectiles(sim) {
       var list = sim.projectiles || [];
       for (var i = 0; i < list.length; i++) {
         var prj = list[i];
         var pr = project(prj.x, prj.y);
-        var col = prj.kind === 'frost' ? P.ice.light : P.amber.core;
+        var pc = projectileCol(prj);
         ctx.save();
         ctx.globalAlpha = 0.95;
-        ctx.fillStyle = col;
+        ctx.fillStyle = pc.main;
         ctx.beginPath(); ctx.arc(pr.sx, pr.sy - 16, 4.5, 0, Math.PI * 2); ctx.fill();
         ctx.globalAlpha = 0.45;
-        ctx.strokeStyle = prj.kind === 'frost' ? P.ice.base : P.amber.flame;
+        ctx.strokeStyle = pc.trail;
         ctx.lineWidth = 2;
         ctx.beginPath(); ctx.moveTo(pr.sx - prj.dx * 22, pr.sy - 16 - prj.dy * 11);
         ctx.lineTo(pr.sx, pr.sy - 16); ctx.stroke();
@@ -202,7 +208,7 @@
           var ip = project(f.x, f.y);
           ctx.save();
           ctx.globalAlpha = 0.8 * (1 - p);
-          ctx.strokeStyle = f.element === 'frost' ? P.ice.light : P.amber.flame;
+          ctx.strokeStyle = f.element === 'frost' ? P.ice.light : (f.element === 'shard' ? P.crystal.light : P.amber.flame);
           ctx.lineWidth = 2;
           ctx.beginPath(); ctx.arc(ip.sx, ip.sy - 14, 4 + 14 * p, 0, Math.PI * 2); ctx.stroke();
           ctx.restore();
@@ -278,6 +284,11 @@
         else if (it.kind === 'goal') drawGoal(it.pr, sim.time, ui && ui.portal ? ui.portal : 0);
         else if (it.kind === 'entry') drawEntry(it.pr, sim.time);
         else if (it.kind === 'enemy' && it.obj.kind === 'guardian') drawGuardian(it.obj, it.pr, sim.time);
+        else if (it.kind === 'enemy' && it.obj.kind === 'imp') drawImp(it.obj, it.pr, sim.time);
+        else if (it.kind === 'enemy' && it.obj.kind === 'spider') drawSpider(it.obj, it.pr, sim.time);
+        else if (it.kind === 'enemy' && it.obj.kind === 'salamander') drawSalamanderEnemy(it.obj, it.pr, sim.time);
+        else if (it.kind === 'enemy' && it.obj.kind === 'wolf') drawWolfEnemy(it.obj, it.pr, sim.time);
+        else if (it.kind === 'enemy' && it.obj.kind === 'wraith') drawWraith(it.obj, it.pr, sim.time);
         else if (it.kind === 'enemy') drawRatnik(it.obj, it.pr, sim.time);
         else if (it.kind === 'pet') drawPet(it.obj, it.pr, sim.time);
         else if (it.kind === 'hero') drawHero(it.obj, it.pr, sim.time);
@@ -727,6 +738,150 @@
       ctx.restore();
     }
 
+    // ---- M2-03: новые враги бестиария (процедурные плейсхолдеры, палитра) ----
+    function drawEnemySlow(e, rx, ry) {
+      if ((e.slowT || 0) <= 0) return;
+      ctx.globalAlpha = 0.6; ctx.strokeStyle = P.ice.light; ctx.lineWidth = 1.5;
+      ctx.beginPath(); ctx.ellipse(0, 0, rx, ry, 0, 0, Math.PI * 2); ctx.stroke();
+      ctx.globalAlpha = 1;
+    }
+
+    function drawImp(e, pr, t) {
+      ctx.save();
+      ctx.translate(pr.sx, pr.sy);
+      if (e.state === 'dying') { ctx.globalAlpha = Math.max(0, 1 - e.dyingT / 0.6); ctx.translate(0, -e.dyingT * 10); }
+      shadowOval(0, 0, 12, 5);
+      var flip = (e.dir[0] === -1) ? -1 : 1;
+      ctx.scale(flip, 1);
+      var bob = e.state === 'pursue' ? Math.abs(Math.sin(t * 9 + e.id)) * -1.5 : Math.sin(t * 3 + e.id) * 0.7;
+      ctx.fillStyle = P.amber.ember; poly([[-7, -24], [7, -24], [9, -5], [-9, -5]]); ctx.fill();
+      ctx.fillStyle = P.umbra.wallSide; poly([[-2, -24], [7, -24], [9, -5], [1, -5]]); ctx.fill();
+      ctx.fillStyle = P.amber.mid;
+      poly([[-6, -27], [-11, -35], [-3, -29]]); ctx.fill();
+      poly([[6, -27], [11, -35], [3, -29]]); ctx.fill();
+      circle(0, -30 + bob, 6);
+      ctx.fillStyle = P.amber.core;
+      ctx.fillRect(-4, -31 + bob, 2, 2); ctx.fillRect(2, -31 + bob, 2, 2);
+      ctx.fillStyle = P.amber.flame; circle(9, -17 + bob, 3.5);
+      ctx.fillStyle = P.amber.core; circle(9, -17 + bob, 1.6);
+      if (e.hurtFlash > 0) {
+        ctx.globalAlpha = Math.min(1, e.hurtFlash * 5);
+        ctx.fillStyle = P.ui.text; poly([[-8, -36], [8, -36], [9, -5], [-9, -5]]); ctx.fill();
+        ctx.globalAlpha = 1;
+      }
+      drawEnemySlow(e, 14, 6);
+      ctx.restore();
+    }
+
+    function drawSpider(e, pr, t) {
+      ctx.save();
+      ctx.translate(pr.sx, pr.sy);
+      if (e.state === 'dying') { ctx.globalAlpha = Math.max(0, 1 - e.dyingT / 0.6); ctx.translate(0, e.dyingT * 8); }
+      shadowOval(0, 0, 16, 6);
+      var flip = (e.dir[0] === -1) ? -1 : 1;
+      ctx.scale(flip, 1);
+      var wob = e.state === 'pursue' ? Math.sin(t * 14 + e.id) * 1.5 : 0;
+      ctx.strokeStyle = P.acid.base; ctx.lineWidth = 2;
+      for (var li = -1; li <= 1; li++) {
+        var ly = -12 - li * 4;
+        ctx.beginPath();
+        ctx.moveTo(-3 + li * 2, -12); ctx.lineTo(-14 + li * 2, ly - 3 + wob); ctx.lineTo(-18 + li * 2, -2);
+        ctx.moveTo(3 + li * 2, -12); ctx.lineTo(14 + li * 2, ly - 3 - wob); ctx.lineTo(18 + li * 2, -2);
+        ctx.stroke();
+      }
+      ctx.fillStyle = P.acid.deep;
+      ctx.beginPath(); ctx.ellipse(-5, -15, 11, 8, 0, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = P.acid.base;
+      ctx.beginPath(); ctx.ellipse(-6, -16, 7, 5, 0, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = P.acid.light;
+      ctx.fillRect(-10, -19, 3, 3); ctx.fillRect(-4, -18, 2, 2);
+      ctx.fillStyle = P.acid.deep;
+      ctx.beginPath(); ctx.ellipse(7, -12, 6, 5, 0, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = P.acid.light;
+      ctx.fillRect(10, -14, 2, 2); ctx.fillRect(12, -13, 2, 2);
+      if (e.hurtFlash > 0) {
+        ctx.globalAlpha = Math.min(1, e.hurtFlash * 5);
+        ctx.fillStyle = P.ui.text; diamond(ctx, -4, -14, 16, 10); ctx.fill();
+        ctx.globalAlpha = 1;
+      }
+      drawEnemySlow(e, 18, 7);
+      ctx.restore();
+    }
+
+    function drawSalamanderEnemy(e, pr, t) {
+      ctx.save();
+      ctx.translate(pr.sx, pr.sy);
+      if (e.state === 'dying') ctx.globalAlpha = Math.max(0, 1 - e.dyingT / 0.6);
+      shadowOval(0, 0, 18, 6);
+      var flip = (e.dir[0] === -1) ? -1 : 1;
+      ctx.scale(flip, 1);
+      var bob = Math.sin(t * 2.8 + e.id) * 0.8;
+      ctx.fillStyle = P.amber.ember; poly([[-17, -12], [-3, -22], [12, -19], [19, -10], [3, -6], [-12, -7]]); ctx.fill();
+      ctx.fillStyle = P.amber.mid; poly([[-8, -16], [6, -20], [13, -13], [2, -10]]); ctx.fill();
+      ctx.fillStyle = P.amber.flame; poly([[-6, -17], [4, -19], [8, -13], [0, -11]]); ctx.fill();
+      ctx.fillStyle = P.amber.core; circle(17, -17 + bob, 5);
+      ctx.fillStyle = P.umbra.void; ctx.fillRect(18, -18 + bob, 2.5, 2);
+      ctx.strokeStyle = P.amber.flame; ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.moveTo(-15, -12); ctx.lineTo(-25, -17 + bob); ctx.lineTo(-30, -9 + bob); ctx.stroke();
+      ctx.fillStyle = P.amber.ember; ctx.fillRect(-7, -8, 3, 7); ctx.fillRect(7, -8, 3, 7);
+      if (e.hurtFlash > 0) {
+        ctx.globalAlpha = Math.min(1, e.hurtFlash * 5);
+        ctx.fillStyle = P.ui.text; poly([[-18, -22], [18, -22], [19, -6], [-17, -6]]); ctx.fill();
+        ctx.globalAlpha = 1;
+      }
+      drawEnemySlow(e, 18, 7);
+      ctx.restore();
+    }
+
+    function drawWolfEnemy(e, pr, t) {
+      ctx.save();
+      ctx.translate(pr.sx, pr.sy);
+      if (e.state === 'dying') { ctx.globalAlpha = Math.max(0, 1 - e.dyingT / 0.6); ctx.rotate(e.dyingT); }
+      shadowOval(0, 0, 15, 6);
+      var flip = (e.dir[0] === -1) ? -1 : 1;
+      ctx.scale(flip, 1);
+      var wb = Math.sin(t * 3 + e.id) * 0.8;
+      ctx.strokeStyle = P.acid.light; ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.moveTo(-15, -17 + wb); ctx.lineTo(-25, -23 + wb); ctx.stroke();
+      ctx.fillStyle = P.acid.deep; poly([[-16, -17], [-6, -25], [9, -24], [16, -16], [8, -10], [-6, -9]]); ctx.fill();
+      ctx.fillStyle = P.acid.base; poly([[-10, -22], [4, -26], [11, -19], [3, -13], [-8, -14]]); ctx.fill();
+      ctx.fillStyle = P.acid.light; poly([[7, -24], [18, -25], [23, -18], [12, -16]]); ctx.fill();
+      poly([[10, -25], [12, -33], [16, -25]]); ctx.fill();
+      ctx.strokeStyle = P.acid.base; ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.moveTo(-7, -11); ctx.lineTo(-9, 0); ctx.moveTo(7, -11); ctx.lineTo(9, 0); ctx.stroke();
+      ctx.fillStyle = P.ice.light; ctx.fillRect(15, -22, 2, 2);
+      if (e.hurtFlash > 0) {
+        ctx.globalAlpha = Math.min(1, e.hurtFlash * 5);
+        ctx.fillStyle = P.ui.text; poly([[-16, -26], [16, -26], [16, -8], [-16, -8]]); ctx.fill();
+        ctx.globalAlpha = 1;
+      }
+      drawEnemySlow(e, 15, 6);
+      ctx.restore();
+    }
+
+    function drawWraith(e, pr, t) {
+      ctx.save();
+      ctx.translate(pr.sx, pr.sy);
+      if (e.state === 'dying') ctx.globalAlpha = Math.max(0, 1 - e.dyingT / 0.6);
+      shadowOval(0, 0, 13, 5);
+      var hover = Math.sin(t * 2.2 + e.id) * 3;
+      var charged = (e.evade || 0) > 0;
+      ctx.globalAlpha *= charged ? 0.95 : 0.62;
+      ctx.translate(0, hover - 12);
+      ctx.fillStyle = P.crystal.deep; poly([[-12, 10], [-9, -14], [0, -32], [9, -14], [12, 10], [0, 16]]); ctx.fill();
+      ctx.fillStyle = P.crystal.base; poly([[-8, 8], [-5, -13], [0, -26], [5, -13], [8, 8], [0, 12]]); ctx.fill();
+      ctx.fillStyle = P.crystal.light; poly([[-3, -13], [0, -24], [3, -13], [0, 8]]); ctx.fill();
+      ctx.fillStyle = P.ui.text; ctx.fillRect(-3, -6, 2, 2); ctx.fillRect(1, -6, 2, 2);
+      if (charged) {
+        ctx.globalAlpha = 0.55 + 0.25 * Math.sin(t * 6 + e.id);
+        ctx.strokeStyle = P.crystal.light; ctx.lineWidth = 1.5;
+        ctx.beginPath(); ctx.ellipse(0, -6, 16, 6, 0, 0, Math.PI * 2); ctx.stroke();
+      }
+      ctx.globalAlpha = 1;
+      drawEnemySlow(e, 16, 6);
+      ctx.restore();
+    }
+
     // ---- M2-02: питомцы Призывателя (процедурные плейсхолдеры, палитра acid/amber) ----
     function drawPet(pet, pr, t) {
       ctx.save();
@@ -818,6 +973,20 @@
         var gpr = project(glp.x, glp.y);
         radial(gpr.sx, gpr.sy - 50, 26, P.amber.flame, 0.18 + 0.06 * Math.sin(sim.time * 5 + ge.id));
       }
+      // M2-03: свечение новых врагов по семейству цвета
+      for (var gi2 = 0; gi2 < sim.enemies.length; gi2++) {
+        var ge2 = sim.enemies[gi2];
+        if (ge2.state === 'dead' || ge2.state === 'dying') continue;
+        var glowCol = null;
+        if (ge2.kind === 'imp') glowCol = P.amber.flame;
+        else if (ge2.kind === 'spider' || ge2.kind === 'wolf') glowCol = P.acid.light;
+        else if (ge2.kind === 'salamander') glowCol = P.amber.mid;
+        else if (ge2.kind === 'wraith') glowCol = P.crystal.light;
+        if (!glowCol) continue;
+        var gp2 = Magic.Sim.lerpPos(ge2);
+        var gpr2 = project(gp2.x, gp2.y);
+        radial(gpr2.sx, gpr2.sy - 28, 22, glowCol, ge2.state === 'windup' ? 0.3 : 0.15);
+      }
       for (var i = 0; i < sim.enemies.length; i++) {
         var e = sim.enemies[i];
         if (e.state === 'dead' || e.state === 'dying') continue;
@@ -836,7 +1005,7 @@
       if (sim.projectiles) for (var qi = 0; qi < sim.projectiles.length; qi++) {
         var prj = sim.projectiles[qi];
         var qp = project(prj.x, prj.y);
-        radial(qp.sx, qp.sy - 12, 20, prj.kind === 'frost' ? P.ice.light : P.amber.flame, 0.55);
+        radial(qp.sx, qp.sy - 12, 20, projectileCol(prj).main, 0.55);
       }
       ctx.globalCompositeOperation = 'source-over';
     }
@@ -1052,6 +1221,16 @@
         ctx.fillStyle = (CLS.resource.id === 'mana') ? P.ice.base : P.amber.mid;
         ctx.fillRect(rbX, rbY, rbW * rFrac, rbH);
         ctx.strokeStyle = P.ui.frame; ctx.lineWidth = 1; ctx.strokeRect(rbX, rbY, rbW, rbH);
+      }
+      // M2-03: статусы героя (яд паука / поджог саламандры)
+      if (sim.player && ((sim.player.poisonT || 0) > 0 || (sim.player.burnT || 0) > 0)) {
+        var stTxt = [];
+        if (sim.player.poisonT > 0) stTxt.push('Яд ' + sim.player.poisonT.toFixed(1) + ' с');
+        if (sim.player.burnT > 0) stTxt.push('Поджог ' + sim.player.burnT.toFixed(1) + ' с');
+        ctx.textAlign = 'left';
+        ctx.font = '12px "Inter","IBM Plex Sans",system-ui,sans-serif';
+        ctx.fillStyle = sim.player.poisonT > 0 ? P.acid.base : P.amber.flame;
+        ctx.fillText(stTxt.join(' · '), 84, H - 24);
       }
       // M2-02: слоты способностей 1–3 (кликабельные; клавиши 1–3)
       if (CLS && sim.player.abilityCd) {

@@ -139,7 +139,7 @@
         classId: hero.classId,
         level: hero.level,
         xp: hero.xp,
-        procgenOpts: { enemyPacks: d.enemyPacks },
+        procgenOpts: { enemyPacks: d.enemyPacks, portal: run.portal },
         enemyHpMul: d.enemyHpMul
       });
       run.state = 'level';

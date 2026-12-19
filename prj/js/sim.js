@@ -34,6 +34,33 @@
       recover: 1.0,
       damage: 20
     },
+    // M2-03: бестиарий (черновые числа, decision-log 2026-12-19)
+    imp: {
+      hp: 30, speed: 1.6, aggroRadius: 10,
+      windup: 0.7, strike: 0.15, recover: 1.0, damage: 10,
+      range: 6, projectileSpeed: 5.5, cooldown: 1.6
+    },
+    spider: {
+      hp: 35, speed: 1.9, aggroRadius: 7,
+      windup: 0.5, strike: 0.15, recover: 0.8, damage: 6, range: 1,
+      poisonDps: 4, poisonDur: 4
+    },
+    salamander: {
+      hp: 55, speed: 1.7, aggroRadius: 8,
+      windup: 0.55, strike: 0.15, recover: 0.9, damage: 10, range: 1,
+      burnDps: 3, burnDur: 3
+    },
+    wolf: {
+      hp: 30, speed: 2.6, aggroRadius: 9,
+      windup: 0.45, strike: 0.12, recover: 0.7, damage: 8, range: 1,
+      dashRange: 4, dashDist: 3, dashWindup: 0.5, dashCd: 4.0
+    },
+    wraith: {
+      hp: 40, speed: 1.5, aggroRadius: 9,
+      windup: 0.8, strike: 0.15, recover: 1.1, damage: 9,
+      range: 7, projectileSpeed: 4.5, cooldown: 2.2,
+      evadePeriod: 3.5
+    },
     // Ядро разлома: телеграфируемая волна вблизи (docs/03-procgen.md). Черновые числа.
     core: {
       hp: 200,
@@ -110,6 +137,9 @@
     sim.player.attackSlot = 0;
     sim.player.attackAbility = null;
     sim.player.combatT = -100;
+    // M2-03: яд/поджог (DoT по герою)
+    sim.player.poisonT = 0; sim.player.poisonDps = 0; sim.player.poisonAcc = 0;
+    sim.player.burnT = 0; sim.player.burnDps = 0; sim.player.burnAcc = 0;
     // M2-01: бонусы экипировки (оружие → урон, доспех → броня, амулет → крит %)
     // M2-02: базовый урон и рост от уровня — из класса
     var mods = opts.mods || {};
@@ -119,21 +149,25 @@
 
     for (var i = 0; i < map.enemySpawns.length; i++) {
       var sp = map.enemySpawns[i];
+      var ekind = (sp.kind && BALANCE[sp.kind]) ? sp.kind : 'ratnik';
+      var EB = BALANCE[ekind] || BALANCE.ratnik;
       sim.enemies.push({
         id: sim.nextId++,
-        kind: 'ratnik',
+        kind: ekind,
         x: sp.x, y: sp.y,
         fromX: sp.x, fromY: sp.y,
         moveT: 1, moveDur: 0,
         dir: [0, -1],
-        hp: Math.round(BALANCE.ratnik.hp * hpMul),
+        hp: Math.round(EB.hp * hpMul),
         state: 'idle',        // idle|pursue|windup|strike|recover|dying|dead
         animT: 0, stateT: 0,
         path: null, repathT: 0,
         telegraph: null,      // {x,y,dir,t,dur}
         hurtFlash: 0,
         dyingT: 0,
-        slowT: 0, slowFactor: 1
+        slowT: 0, slowFactor: 1,
+        shotCd: 0, dashCd: 0,
+        evade: ekind === 'wraith' ? 1 : 0, evadeT: 0
       });
     }
 
@@ -154,7 +188,8 @@
         telegraph: null,
         hurtFlash: 0,
         dyingT: 0,
-        slowT: 0, slowFactor: 1
+        slowT: 0, slowFactor: 1,
+        shotCd: 0, dashCd: 0, evade: 0, evadeT: 0
       });
     }
 
@@ -295,6 +330,8 @@
     if (p.state === 'dead' || p.state === 'dying') { return; }
     p.attackCd = Math.max(0, p.attackCd - dt);
     p.hurtFlash = Math.max(0, p.hurtFlash - dt);
+    tickDots(sim, dt);
+    if (sim.state === 'dying' || sim.state === 'dead') return;   // DoT добил героя; sealing — не повод стоять
     for (var ci = 0; ci < p.abilityCd.length; ci++) p.abilityCd[ci] = Math.max(0, p.abilityCd[ci] - dt);
     // M2-02: Мана регенерирует; Ярость угасает вне боя (спустя decayDelay без урона/ударов)
     var cls = Magic.Classes.get(p.classId);
@@ -555,6 +592,14 @@
   // Начисляет опыт за убийство в sim.stats.xp (run переносит его герою в конце визита).
   function damageEnemy(sim, e, amount, source) {
     if (!e || e.state === 'dead' || e.state === 'dying') return;
+    // M2-03: Призрак осколка уклоняется от удара, если готов заряд (evade)
+    if (e.kind === 'wraith' && (e.evade || 0) > 0) {
+      e.evade = 0;
+      e.evadeT = BALANCE.wraith.evadePeriod;
+      e.hurtFlash = 0.05;
+      sim.log('enemyEvaded', { id: e.id });
+      return;
+    }
     e.hp -= amount;
     e.hurtFlash = 0.15;
     sim.log('enemyHit', { id: e.id, hp: e.hp, amount: amount, source: source || 'attack' });
@@ -574,7 +619,7 @@
     sim.log('enemySlowed', { id: e.id, factor: factor, dur: dur });
   }
 
-  function applyDamageToPlayer(sim, amount) {
+  function applyDamageToPlayer(sim, amount, source) {
     var p = sim.player;
     if (sim.state !== 'playing') return;
     if (p.state === 'dying' || p.state === 'dead') return;
@@ -585,7 +630,7 @@
     p.combatT = sim.time;
     var cls = Magic.Classes.get(p.classId);
     if (cls && cls.resource && cls.resource.gainDamaged) gainRage(sim, cls.resource.gainDamaged);
-    sim.log('playerHit', { dmg: actual, raw: amount, hp: Math.max(0, p.hp) });
+    sim.log('playerHit', { dmg: actual, raw: amount, hp: Math.max(0, p.hp), source: source || '' });
     if (p.hp <= 0) {
       p.hp = 0;
       p.state = 'dying'; p.dyingT = 0;
@@ -594,13 +639,56 @@
     }
   }
 
+  // M2-03: яд (паук) и поджог (саламандра) — DoT по герою; тик целыми единицами урона.
+  function applyPoison(sim, dps, dur) {
+    var p = sim.player;
+    p.poisonT = Math.max(p.poisonT || 0, dur);
+    p.poisonDps = Math.max(p.poisonDps || 0, dps);
+    sim.log('playerPoisoned', { dps: dps, dur: dur });
+  }
+  function applyBurn(sim, dps, dur) {
+    var p = sim.player;
+    p.burnT = Math.max(p.burnT || 0, dur);
+    p.burnDps = Math.max(p.burnDps || 0, dps);
+    sim.log('playerBurned', { dps: dps, dur: dur });
+  }
+  function tickDots(sim, dt) {
+    var p = sim.player;
+    if (sim.state !== 'playing') return;
+    if ((p.poisonT || 0) > 0) {
+      p.poisonT = Math.max(0, p.poisonT - dt);
+      p.poisonAcc = (p.poisonAcc || 0) + (p.poisonDps || 0) * dt;
+      var pd = Math.floor(p.poisonAcc);
+      if (pd >= 1) {
+        p.poisonAcc -= pd;
+        applyDamageToPlayer(sim, pd, 'poison');
+        if (sim.state !== 'playing') return;
+      }
+      if (p.poisonT <= 0) { p.poisonDps = 0; p.poisonAcc = 0; }
+    }
+    if ((p.burnT || 0) > 0) {
+      p.burnT = Math.max(0, p.burnT - dt);
+      p.burnAcc = (p.burnAcc || 0) + (p.burnDps || 0) * dt;
+      var bd = Math.floor(p.burnAcc);
+      if (bd >= 1) {
+        p.burnAcc -= bd;
+        applyDamageToPlayer(sim, bd, 'burn');
+        if (sim.state !== 'playing') return;
+      }
+      if (p.burnT <= 0) { p.burnDps = 0; p.burnAcc = 0; }
+    }
+  }
+
   function stepEnemy(sim, e, dt) {
-    var B = (e.kind === 'guardian') ? BALANCE.guardian : BALANCE.ratnik, p = sim.player;
+    var B = BALANCE[e.kind] || BALANCE.ratnik, p = sim.player;
     e.hurtFlash = Math.max(0, e.hurtFlash - dt);
     // M2-02: замедление (лёд) — скорость перемещения ×slowFactor, пока slowT > 0
     var slowed = (e.slowT || 0) > 0;
     if (slowed) e.slowT = Math.max(0, e.slowT - dt);
     var moveSpeed = B.speed * (slowed ? (e.slowFactor || 0.5) : 1);
+    // M2-03: таймеры способностей врага (дальний выстрел / рывок волка)
+    if (e.shotCd > 0) e.shotCd = Math.max(0, e.shotCd - dt);
+    if (e.dashCd > 0) e.dashCd = Math.max(0, e.dashCd - dt);
 
     if (e.state === 'dead') return;
     if (e.state === 'dying') {
@@ -609,10 +697,16 @@
       return;
     }
 
+    // M2-03: Призрак осколка периодически готовит уклонение (следующий удар — мимо)
+    if (e.kind === 'wraith' && (e.evade || 0) <= 0) {
+      e.evadeT = (e.evadeT || 0) - dt;
+      if (e.evadeT <= 0) { e.evade = 1; sim.log('enemyEvadeReady', { id: e.id }); }
+    }
+
     e.repathT -= dt;
-    var playerPos = lerpPos(p);
     var d2 = dist2(e.x, e.y, p.x, p.y);
     var heroAlive = p.state !== 'dead' && p.state !== 'dying';
+    var ranged = (e.kind === 'imp' || e.kind === 'wraith');
 
     if (e.state === 'idle') {
       if (heroAlive && Math.sqrt(d2) <= B.aggroRadius) {
@@ -624,7 +718,55 @@
 
     if (e.state === 'pursue') {
       if (!heroAlive) { e.state = 'idle'; return; }
+
+      if (ranged) {
+        // M2-03: дальний бой — кастует в радиусе range, иначе приближается
+        if (Math.sqrt(d2) <= B.range) {
+          if ((e.shotCd || 0) <= 0 && e.moveT >= 1) {
+            var dirR = Math.abs(p.x - e.x) >= Math.abs(p.y - e.y)
+              ? [p.x > e.x ? 1 : -1, 0] : [0, p.y > e.y ? 1 : -1];
+            e.dir = dirR;
+            e.state = 'windup'; e.stateT = 0;
+            e.telegraph = { x: p.x, y: p.y, dir: dirR, t: 0, dur: B.windup };
+            sim.log('telegraphStart', { id: e.id, x: p.x, y: p.y });
+          }
+          return;
+        }
+        if (e.moveT < 1) { e.moveT = Math.min(1, e.moveT + dt / e.moveDur); return; }
+        if (e.repathT <= 0) {
+          e.path = Magic.ProcGen.bfsPath(sim.map, e.x, e.y, p.x, p.y);
+          e.repathT = BALANCE.repath;
+        }
+        if (e.path && e.path.length > 1) {
+          var nr = e.path[1];
+          if (nr.x === e.x && nr.y === e.y) { e.path = e.path.slice(1); nr = e.path.length > 1 ? e.path[1] : null; }
+          if (nr && (Math.abs(nr.x - e.x) + Math.abs(nr.y - e.y)) === 1 && sim.tileFree(nr.x, nr.y, e)) {
+            beginStep(e, nr.x, nr.y, moveSpeed);
+            e.path.shift();
+          } else if (e.repathT > 0.05) e.repathT = 0;
+        }
+        return;
+      }
+
       var man = Math.abs(p.x - e.x) + Math.abs(p.y - e.y);
+
+      // M2-03: Призрачный волк — рывок по прямой с 2–4 тайлов (телеграф — клетка цели)
+      if (e.kind === 'wolf' && man >= 2 && man <= B.dashRange && (e.dashCd || 0) <= 0 && e.moveT >= 1) {
+        var dirW = Math.abs(p.x - e.x) >= Math.abs(p.y - e.y)
+          ? [p.x > e.x ? 1 : -1, 0] : [0, p.y > e.y ? 1 : -1];
+        var lineOk = true;
+        for (var ls = 1; ls <= man - 1; ls++) {
+          if (!Magic.ProcGen.isWalkable(sim.map, e.x + dirW[0] * ls, e.y + dirW[1] * ls)) { lineOk = false; break; }
+        }
+        if (lineOk) {
+          e.dir = dirW;
+          e.state = 'windup'; e.stateT = 0;
+          e.telegraph = { x: p.x, y: p.y, dir: dirW, t: 0, dur: B.dashWindup, dash: true };
+          sim.log('telegraphStart', { id: e.id, x: p.x, y: p.y, dash: true });
+          return;
+        }
+      }
+
       if (man === 1 && e.moveT >= 1) {
         // выбор цели выпад
         var dir = Math.abs(p.x - e.x) >= Math.abs(p.y - e.y)
@@ -657,7 +799,45 @@
     if (e.state === 'windup') {
       e.stateT += dt;
       if (e.telegraph) e.telegraph.t = e.stateT;
-      if (e.stateT >= B.windup) {
+      var isDash = !!(e.telegraph && e.telegraph.dash);
+      var windupDur = isDash ? B.dashWindup : B.windup;
+      if (e.stateT >= windupDur) {
+        if (ranged) {
+          // M2-03: вражеский снаряд (Бес — огонь, Призрак — осколок)
+          var tgtX = e.telegraph.x, tgtY = e.telegraph.y;
+          var pdx = tgtX - e.x, pdy = tgtY - e.y;
+          var plen = Math.sqrt(pdx * pdx + pdy * pdy) || 1;
+          sim.projectiles.push({
+            id: sim.nextId++, owner: 'enemy', kind: e.kind === 'imp' ? 'impFire' : 'shard',
+            x: e.x, y: e.y, dx: pdx / plen, dy: pdy / plen,
+            speed: B.projectileSpeed, life: (B.range + 1.5) / B.projectileSpeed,
+            damage: B.damage, born: sim.time
+          });
+          e.state = 'recover'; e.stateT = 0;
+          e.shotCd = B.cooldown;
+          e.telegraph = null;
+          sim.log('enemyCast', { id: e.id, kind: e.kind });
+          return;
+        }
+        if (isDash) {
+          // рывок волка: до dashDist клеток по прямой, остановиться вплотную к игроку
+          var ox0 = e.x, oy0 = e.y, stepsLeft = B.dashDist, movedSteps = 0;
+          while (stepsLeft-- > 0) {
+            var wx = e.x + e.dir[0], wy = e.y + e.dir[1];
+            if (!Magic.ProcGen.isWalkable(sim.map, wx, wy)) break;
+            if (p.x === wx && p.y === wy) break;
+            if (sim.core && sim.core.state !== 'dead' && sim.core.x === wx && sim.core.y === wy) break;
+            if (!sim.tileFree(wx, wy, e)) break;
+            e.x = wx; e.y = wy; movedSteps++;
+          }
+          e.fromX = ox0; e.fromY = oy0; e.moveT = 0; e.moveDur = 0.12;
+          if (movedSteps > 0) sim.log('wolfDash', { id: e.id, x: e.x, y: e.y, steps: movedSteps });
+          var manAfter = Math.abs(p.x - e.x) + Math.abs(p.y - e.y);
+          if (manAfter <= 1 && heroAlive) applyDamageToPlayer(sim, B.damage, 'wolf');
+          e.dashCd = B.dashCd;
+          e.state = 'strike'; e.stateT = 0; e.telegraph = null;
+          return;
+        }
         e.state = 'strike'; e.stateT = 0;
         sim.log('telegraphHit', { id: e.id, x: e.telegraph.x, y: e.telegraph.y });
         // выпад на 1 тайл; если герой стоит на клетке удара — не затаптываем его, бьём с места
@@ -668,7 +848,10 @@
         }
         e.telegraph.strikeAt = { x: tx, y: ty };
         if (heroHere && p.moveT >= 0.5) {
-          applyDamageToPlayer(sim, B.damage);
+          applyDamageToPlayer(sim, B.damage, e.kind);
+          // M2-03: яд паука и поджог саламандры
+          if (B.poisonDps) applyPoison(sim, B.poisonDps, B.poisonDur);
+          if (B.burnDps) applyBurn(sim, B.burnDps, B.burnDur);
         }
       }
       return;
@@ -806,6 +989,16 @@
         continue;
       }
       pr.x = nx; pr.y = ny;
+      // M2-03: снаряд врага — попадает в героя (с учётом интерполяции его шага)
+      if (pr.owner === 'enemy') {
+        var pp = lerpPos(sim.player);
+        if (sim.player.state !== 'dying' && sim.player.state !== 'dead' && dist2(pr.x, pr.y, pp.x, pp.y) <= 0.5 * 0.5) {
+          applyDamageToPlayer(sim, pr.damage, pr.kind);
+          sim.fx.push({ kind: 'impact', x: pr.x, y: pr.y, element: pr.kind, born: sim.time, ttl: 0.18 });
+          sim.projectiles.splice(i, 1);
+        }
+        continue;
+      }
       var hit = null;
       for (var j = 0; j < sim.enemies.length; j++) {
         var e = sim.enemies[j];
