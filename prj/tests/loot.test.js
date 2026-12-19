@@ -323,8 +323,8 @@ function bestOf(items, slot) {
   enterPortalViaWalk(run);
   sealCurrentPortal(run);
   var l = Save.load(storage);
-  check('автосейв после запечатывания: schema 6, hero.gold/equipment записаны',
-    l.status === 'ok' && l.save.schema === 6 && l.save.hero.gold === run.hero.gold &&
+  check('автосейв после запечатывания: schema 7, hero.gold/equipment записаны',
+    l.status === 'ok' && l.save.schema === 7 && l.save.hero.gold === run.hero.gold &&
     JSON.stringify(l.save.hero.equipment) === JSON.stringify(run.hero.equipment),
     JSON.stringify(l.save.hero));
   var restored = Save.restore(l.save);

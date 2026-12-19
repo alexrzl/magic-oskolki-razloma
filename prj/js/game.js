@@ -10,7 +10,8 @@
     var ui = { fps: 60, dt: 1 / 60, paused: false, overlay: null, deathShownAt: null,
                victoryShownAt: null,
                portal: 1, sealed: 0, totalPortals: Magic.Run.CONFIG.totalPortals, hint: null,
-               mode: 'game', notice: null, titleInfo: null, selectedClass: 'warrior' };
+               mode: 'game', notice: null, titleInfo: null, selectedClass: 'warrior',
+               selectedDifficulty: 'normal' };
     var seedPinned = null;
     try {
       var q = new URLSearchParams(global.location.search);
@@ -33,18 +34,18 @@
     var hasProfile = false;   // M2-02: есть ли профиль героя (сейв) для переноса в новый забег
     var lastScene = null;
     function startRun(classId) {
-      var carry = hasProfile && run;
-      var rec = carry ? run.records : Magic.Save.emptyRecords();
-      var heroPrev = carry ? run.hero : null;   // M2-01: золото/экипировка переносятся
+      // Запрос владельца 2026-12-19: «Новая игра»/«Новый забег» — полный сброс прогресса героя:
+      // уровень/опыт, золото, зелья, экипировка, могила и запомненный слот начинаются заново.
+      // Рекорды (лучший забег) остаются мета-статистикой; класс и сложность — выбор с титула.
+      var carryRecords = hasProfile && run;
+      var rec = carryRecords ? run.records : Magic.Save.emptyRecords();
       var cls = (typeof classId === 'string' && Magic.Classes.isClass(classId)) ? classId
-        : (heroPrev && heroPrev.classId) || ui.selectedClass || 'warrior';
-      // Запоминание способности (запрос владельца 2026-12-19): тот же класс — тот же слот; новый класс — слот 1.
-      var prevSlot = (carry && run && run.hero && run.hero.classId === cls) ? (run.selectedAbility || 0) : 0;
-      var prevGrave = (carry && run) ? (run.grave || null) : null;   // M2-04: могила переживает новый забег
-      run = Magic.Run.create(newSeed(), { records: rec, hero: heroPrev, classId: cls, grave: prevGrave });
-      run.selectedAbility = prevSlot;
+        : (run && run.hero && run.hero.classId) || ui.selectedClass || 'warrior';
+      run = Magic.Run.create(newSeed(), { records: rec, classId: cls, difficulty: ui.selectedDifficulty });
+      run.selectedAbility = 0;
       hasProfile = true;
       ui.selectedClass = cls;
+      ui.selectedDifficulty = run.difficulty;
       Magic.Save.attach(run, storage);       // автосейв в контрольных точках run.js
       lastScene = run.scene;
       ui.paused = false;
@@ -87,6 +88,7 @@
       ui.mode = 'title';
       ui.titleInfo = infoFromRun(run);
       ui.selectedClass = run.hero.classId;
+      ui.selectedDifficulty = run.difficulty || 'normal';
       mousePath = null;
       return true;
     }
@@ -125,6 +127,7 @@
       ui.mode = 'title';
       ui.titleInfo = infoFromSave(loaded.save);
       ui.selectedClass = run.hero.classId;
+      ui.selectedDifficulty = run.difficulty || 'normal';
       if (loaded.migratedFrom) note('Сохранение прошлой версии перенесено', 5);
     } else {
       // M2-02: без сейва — стартовый экран выбора класса. run здесь только фон (не сохраняется,
@@ -134,6 +137,7 @@
       ui.mode = 'title';
       ui.titleInfo = null;
       ui.selectedClass = 'warrior';
+      ui.selectedDifficulty = 'normal';
       if (loaded.status === 'corrupt') note('Сохранение повреждено — начата новая игра', 8);
       else if (loaded.status === 'unavailable') note('Хранилище недоступно — игра пойдёт без сохранения', 8);
     }
@@ -285,6 +289,12 @@
         for (var tci = 0; tci < Magic.Classes.CLASS_IDS.length; tci++) {
           if (inRect(ev.clientX, ev.clientY, titleClassRect(tci))) { selectClass(Magic.Classes.CLASS_IDS[tci]); return; }
         }
+        for (var tdi = 0; tdi < Magic.Run.DIFFICULTY_IDS.length; tdi++) {
+          if (inRect(ev.clientX, ev.clientY, titleDifficultyRect(tdi))) {
+            ui.selectedDifficulty = Magic.Run.DIFFICULTY_IDS[tdi];
+            return;
+          }
+        }
         if (ui.titleInfo) {
           if (hitTitleContinue(ev.clientX, ev.clientY)) continueSaved();
           else if (hitTitleNew(ev.clientX, ev.clientY)) startRun(ui.selectedClass);
@@ -355,6 +365,11 @@
     function titleClassRect(i) {
       var r = titleRect(), bw = 150, gap = 8, total = bw * 3 + gap * 2;
       return { x: r.x + (r.w - total) / 2 + i * (bw + gap), y: r.y + 190, w: bw, h: 30 };
+    }
+    // M3-02: ряд выбора сложности (3 пресета) на стартовом экране, между классами и кнопками
+    function titleDifficultyRect(i) {
+      var r = titleRect(), bw = 82, gap = 6, total = bw * 3 + gap * 2;
+      return { x: r.x + (r.w - total) / 2 + 62 + i * (bw + gap), y: r.y + 225, w: bw, h: 22 };
     }
     function titleStartRect() { var r = titleRect(); return { x: r.x + r.w / 2 - 105, y: r.y + r.h - 56, w: 210, h: 36 }; }
     // Экран победы — specs/screen-victory.md: панель 480×320, кнопки в ряд внизу
@@ -589,6 +604,28 @@
       }
       ctx.lineWidth = 1;
 
+      // M3-02: выбор сложности — три пресета; выбранный подсвечен янтарной рамкой
+      var diffIds = Magic.Run.DIFFICULTY_IDS;
+      var dRow = titleDifficultyRect(0);
+      ctx.textAlign = 'right';
+      ctx.font = '11px "Inter","IBM Plex Sans",system-ui,sans-serif';
+      ctx.fillStyle = P.ui.textDim;
+      ctx.fillText('Сложность:', dRow.x - 10, dRow.y + 15);
+      for (var di = 0; di < diffIds.length; di++) {
+        var did = diffIds[di], dr = titleDifficultyRect(di);
+        var dsel = ((ui.selectedDifficulty || 'normal') === did);
+        ctx.fillStyle = dsel ? P.umbra.wallEdge : P.umbra.wallTop;
+        ctx.fillRect(dr.x, dr.y, dr.w, dr.h);
+        ctx.strokeStyle = dsel ? P.amber.flame : P.ui.frame;
+        ctx.lineWidth = dsel ? 2 : 1;
+        ctx.strokeRect(dr.x, dr.y, dr.w, dr.h);
+        ctx.textAlign = 'center';
+        ctx.font = '11px "Inter","IBM Plex Sans",system-ui,sans-serif';
+        ctx.fillStyle = dsel ? P.ui.text : P.ui.textDim;
+        ctx.fillText(Magic.Run.DIFFICULTIES[did].name, dr.x + dr.w / 2, dr.y + dr.h / 2 + 4);
+      }
+      ctx.lineWidth = 1;
+
       if (info) {
         button(ctx, titleContinueRect(), 'Продолжить забег', inRect(mouse.x, mouse.y, titleContinueRect()));
         button(ctx, titleNewRect(), 'Новая игра', inRect(mouse.x, mouse.y, titleNewRect()));
@@ -633,6 +670,7 @@
       ui.level = run.hero ? run.hero.level : 1;
       ui.xp = run.hero ? run.hero.xp : 0;
       ui.selectedAbility = run.selectedAbility || 0;         // запомненная способность (ПКМ/Z) для HUD
+      ui.difficulty = run.difficulty || 'normal';            // M3-02: выбранная сложность (HUD)
       ui.potions = run.hero ? (run.hero.potions || 0) : 0;   // M2-04: пояс зелий (HUD + клик = выпить)
       ui.beltMax = Magic.Economy.beltMax();
       if (run.lastLoot && run.lastLoot !== ui.lastLootShown) {

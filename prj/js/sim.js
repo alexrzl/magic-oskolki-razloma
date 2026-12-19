@@ -94,6 +94,7 @@
     var map = opts.map || Magic.ProcGen.generate(seed, opts.procgenOpts);
     var withCore = !opts.noCore && !!map.core;
     var hpMul = (typeof opts.enemyHpMul === 'number') ? opts.enemyHpMul : 1;
+    var damageMul = (typeof opts.enemyDamageMul === 'number') ? opts.enemyDamageMul : 1;
     var sim = {
       seed: String(opts.map ? (opts.seedLabel || map.seed) : map.seed),
       map: map,
@@ -111,6 +112,7 @@
       fx: [],                // M2-02: короткоживущие визуальные эффекты способностей
       core: null,
       enemyHpMul: hpMul,
+      enemyDamageMul: damageMul,   // M3-02: множитель урона врагов (кривая портала × пресет сложности)
       nextId: 1
     };
 
@@ -614,7 +616,7 @@
       if (c.stateT >= B.windup) {
         c.state = 'wave'; c.stateT = 0;
         sim.log('coreWave', { id: c.id, radius: B.waveRadius });
-        if (heroAlive && d <= B.waveRadius) applyDamageToPlayer(sim, B.damage);
+        if (heroAlive && d <= B.waveRadius) applyDamageToPlayer(sim, scaledEnemyDamage(sim, B.damage));
       }
       return;
     }
@@ -697,6 +699,13 @@
       sim.state = 'dying';
       sim.log('playerDied');
     }
+  }
+
+  // M3-02: урон врага с учётом enemyDamageMul (кривая портала × пресет сложности).
+  // При normal и без роста (mul=1) результат совпадает с прежним целым уроном.
+  function scaledEnemyDamage(sim, base) {
+    var mul = (typeof sim.enemyDamageMul === 'number') ? sim.enemyDamageMul : 1;
+    return Math.max(1, Math.round(base * mul));
   }
 
   // M2-03: яд (паук) и поджог (саламандра) — DoT по герою; тик целыми единицами урона.
@@ -871,7 +880,7 @@
             id: sim.nextId++, owner: 'enemy', kind: e.kind === 'imp' ? 'impFire' : 'shard',
             x: e.x, y: e.y, dx: pdx / plen, dy: pdy / plen,
             speed: B.projectileSpeed, life: (B.range + 1.5) / B.projectileSpeed,
-            damage: B.damage, born: sim.time
+            damage: scaledEnemyDamage(sim, B.damage), born: sim.time
           });
           e.state = 'recover'; e.stateT = 0;
           e.shotCd = B.cooldown;
@@ -893,7 +902,7 @@
           e.fromX = ox0; e.fromY = oy0; e.moveT = 0; e.moveDur = 0.12;
           if (movedSteps > 0) sim.log('wolfDash', { id: e.id, x: e.x, y: e.y, steps: movedSteps });
           var manAfter = Math.abs(p.x - e.x) + Math.abs(p.y - e.y);
-          if (manAfter <= 1 && heroAlive) applyDamageToPlayer(sim, B.damage, 'wolf');
+          if (manAfter <= 1 && heroAlive) applyDamageToPlayer(sim, scaledEnemyDamage(sim, B.damage), 'wolf');
           e.dashCd = B.dashCd;
           e.state = 'strike'; e.stateT = 0; e.telegraph = null;
           return;
@@ -908,10 +917,11 @@
         }
         e.telegraph.strikeAt = { x: tx, y: ty };
         if (heroHere && p.moveT >= 0.5) {
-          applyDamageToPlayer(sim, B.damage, e.kind);
+          applyDamageToPlayer(sim, scaledEnemyDamage(sim, B.damage), e.kind);
           // M2-03: яд паука и поджог саламандры
-          if (B.poisonDps) applyPoison(sim, B.poisonDps, B.poisonDur);
-          if (B.burnDps) applyBurn(sim, B.burnDps, B.burnDur);
+          var dmgScale = (typeof sim.enemyDamageMul === 'number') ? sim.enemyDamageMul : 1;
+          if (B.poisonDps) applyPoison(sim, B.poisonDps * dmgScale, B.poisonDur);
+          if (B.burnDps) applyBurn(sim, B.burnDps * dmgScale, B.burnDur);
         }
       }
       return;
