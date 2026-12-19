@@ -38,7 +38,10 @@
       var heroPrev = carry ? run.hero : null;   // M2-01: золото/экипировка переносятся
       var cls = (typeof classId === 'string' && Magic.Classes.isClass(classId)) ? classId
         : (heroPrev && heroPrev.classId) || ui.selectedClass || 'warrior';
+      // Запоминание способности (запрос владельца 2026-12-19): тот же класс — тот же слот; новый класс — слот 1.
+      var prevSlot = (carry && run && run.hero && run.hero.classId === cls) ? (run.selectedAbility || 0) : 0;
       run = Magic.Run.create(newSeed(), { records: rec, hero: heroPrev, classId: cls });
+      run.selectedAbility = prevSlot;
       hasProfile = true;
       ui.selectedClass = cls;
       Magic.Save.attach(run, storage);       // автосейв в контрольных точках run.js
@@ -219,11 +222,13 @@
       if (MOVE_KEYS[ev.code]) { if (!ev.repeat) scene.inputMove(MOVE_KEYS[ev.code][0], MOVE_KEYS[ev.code][1]); ev.preventDefault(); }
       if (ev.code === 'Space') { if (!scene.hub) scene.inputAttack(); ev.preventDefault(); }
       if (ev.code === 'Digit1' || ev.code === 'Digit2' || ev.code === 'Digit3') {
-        if (!scene.hub) scene.useAbility(Number(ev.code.slice(-1)) - 1);
+        var slotPick = Number(ev.code.slice(-1)) - 1;
+        run.selectedAbility = slotPick;              // запомнить выбранную способность для ПКМ/Z
+        if (!scene.hub) scene.useAbility(slotPick);
         ev.preventDefault();
       }
       if (keyIsPower(ev)) {
-        if (!ev.repeat && !scene.hub && powerClass(scene.player.classId)) scene.useAbility(0);
+        if (!ev.repeat && !scene.hub && powerClass(scene.player.classId)) scene.useAbility(run.selectedAbility || 0);
         ev.preventDefault();
       }
       if (ev.code === 'Equal' || ev.code === 'Minus') {
@@ -234,7 +239,7 @@
     var mouse = { x: 0, y: 0 };
     canvas.addEventListener('mousemove', function (ev) { mouse.x = ev.clientX; mouse.y = ev.clientY; });
     canvas.addEventListener('mousedown', function (ev) {
-      // ПКМ: Маг/Призыватель применяют основную силу (слот 1), разворачиваясь к курсору.
+      // ПКМ: Маг/Призыватель применяют ЗАПОМНЕННУЮ способность (по умолчанию слот 1), разворачиваясь к курсору.
       if (ev.button === 2) {
         if (ui.mode !== 'game' || ui.paused) return;
         if (!run || run.state !== 'level' || !run.level) return;
@@ -246,7 +251,7 @@
           var rdx = rt.x - rp.x, rdy = rt.y - rp.y;
           rp.dir = Math.abs(rdx) >= Math.abs(rdy) ? [rdx > 0 ? 1 : -1, 0] : [0, rdy > 0 ? 1 : -1];
         }
-        rscene.useAbility(0);
+        rscene.useAbility(run.selectedAbility || 0);
         return;
       }
       if (ev.button !== 0) return;
@@ -276,10 +281,14 @@
         return;
       }
       var scene = run.scene;
-      // M2-02: клик по слоту способности HUD (низ по центру)
-      if (scene && !scene.hub) {
+      // M2-02 + запоминание способности: клик по слоту HUD выбирает его (и кастует в бою)
+      if (scene) {
         for (var ai = 0; ai < 3; ai++) {
-          if (inRect(ev.clientX, ev.clientY, render.abilityRect(ai))) { scene.useAbility(ai); return; }
+          if (inRect(ev.clientX, ev.clientY, render.abilityRect(ai))) {
+            run.selectedAbility = ai;
+            if (!scene.hub) scene.useAbility(ai);
+            return;
+          }
         }
       }
       if (!scene || (scene.state !== 'playing' && scene.state !== 'sealing')) return;
@@ -593,6 +602,7 @@
       ui.classId = run.hero ? run.hero.classId : 'warrior';  // M2-02: класс/уровень/опыт (HUD)
       ui.level = run.hero ? run.hero.level : 1;
       ui.xp = run.hero ? run.hero.xp : 0;
+      ui.selectedAbility = run.selectedAbility || 0;         // запомненная способность (ПКМ/Z) для HUD
       if (run.lastLoot && run.lastLoot !== ui.lastLootShown) {
         ui.lastLootShown = run.lastLoot;
         var lt = run.lastLoot;
@@ -638,7 +648,7 @@
         ctx.font = '12px "Inter",system-ui,sans-serif';
         ctx.textAlign = 'center';
         ctx.fillStyle = P.ui.textDim;
-        ctx.fillText('WASD — шаг · ЛКМ — идти/удар · E — портал · Space — атака · 1–3 — способности · ПКМ/Z — сила · Esc — пауза', W() / 2, 20);
+        ctx.fillText('WASD — шаг · ЛКМ — идти/удар · E — портал · Space — атака · 1–3 — способности · ПКМ/Z — выбранная · Esc — пауза', W() / 2, 20);
       }
       global.requestAnimationFrame(hintLoop);
     })();

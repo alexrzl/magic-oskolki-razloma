@@ -1241,11 +1241,16 @@
           var cd = sim.player.abilityCd[ai] || 0;
           var afford = sim.player.resource >= ab.cost;
           var active = cd <= 0 && afford && sim.player.state !== 'attack';
+          var selectedSlot = (ai === (ui.selectedAbility || 0));   // запомненная способность (ПКМ/Z)
           ctx.fillStyle = 'rgba(20,17,13,0.9)';
           ctx.fillRect(ar.x, ar.y, ar.w, ar.h);
           ctx.strokeStyle = active ? (accent.light || accent.base || accent.flame || P.ui.frame) : P.ui.frame;
-          ctx.lineWidth = 1;
+          ctx.lineWidth = selectedSlot ? 2 : 1;
           ctx.strokeRect(ar.x, ar.y, ar.w, ar.h);
+          if (selectedSlot) {
+            ctx.fillStyle = accent.light || accent.base || accent.flame || P.ui.text;
+            ctx.fillRect(ar.x + 6, ar.y + ar.h - 4, ar.w - 12, 2);
+          }
           if (cd > 0) {
             ctx.fillStyle = 'rgba(11,10,8,0.55)';
             ctx.fillRect(ar.x, ar.y, ar.w * Math.min(1, cd / ab.cd), ar.h);
@@ -1258,6 +1263,13 @@
           ctx.fillStyle = P.ui.textDim;
           var costTxt = ab.cost > 0 ? (ab.cost + ' ' + (CLS.resource.id === 'mana' ? 'маны' : 'ярости')) : 'без затрат';
           ctx.fillText(costTxt + (cd > 0 ? ' · ' + (Math.ceil(cd * 10) / 10) + ' с' : ''), ar.x + 8, ar.y + 34);
+          if (selectedSlot) {
+            ctx.textAlign = 'right';
+            ctx.font = '10px "Inter","IBM Plex Sans",system-ui,sans-serif';
+            ctx.fillStyle = accent.light || accent.base || accent.flame || P.ui.text;
+            ctx.fillText('ПКМ', ar.x + ar.w - 8, ar.y + 34);
+            ctx.textAlign = 'left';
+          }
         }
       }
       // счётчик убийств
