@@ -190,6 +190,7 @@
   }
 
   function generate(seed, opts) {
+    if (opts && (opts.type === 'shard' || opts.mapType === 'shard')) return generateShard(seed, opts);
     var P = Object.assign({}, DEFAULTS, opts || {});
     var baseU32 = RNG.seedToU32(seed);
     var w = P.w, h = P.h;
@@ -299,6 +300,7 @@
     return {
       seed: String(seed),
       seedU32: baseU32,
+      type: 'cave',
       w: w, h: h,
       tiles: t,
       blocked: blocked,
@@ -309,6 +311,151 @@
       maxDist: maxDist,
       torches: torches,
       decor: decor,
+      enemySpawns: enemies,
+      params: { enemyPacks: P.enemyPacks, packSize: P.packSize, goalGuard: P.goalGuard, portal: P.portal },
+      floorCells: floorCells
+    };
+  }
+
+  // ---- M3-01: Осколок — парящие острова в пустоте, соединённые мостами; свет — кристаллы ----
+  // Интерфейс карты тот же, что у пещеры (generate), чтобы sim/run/render работали без ветвлений.
+  function generateShard(seed, opts) {
+    var P = Object.assign({}, DEFAULTS, opts || {});
+    var baseU32 = RNG.seedToU32(seed);
+    var w = P.w, h = P.h;
+    var t, comp, islands, bridges, attempt = 0, rng;
+    for (;;) {
+      rng = RNG.makeRng((baseU32 + attempt * 0x9e3779b9) >>> 0);
+      t = new Array(w * h).fill(WALL);
+      islands = [];
+      var tries = 0;
+      while (islands.length < 5 && tries < 400) {
+        tries++;
+        var cx = 6 + rng.int(w - 12), cy = 4 + rng.int(h - 8);
+        var ok = true;
+        for (var qi = 0; qi < islands.length; qi++) {
+          var qdx = islands[qi].x - cx, qdy = islands[qi].y - cy;
+          if (qdx * qdx + qdy * qdy < 64) { ok = false; break; }
+        }
+        if (ok) islands.push({ x: cx, y: cy });
+      }
+      if (islands.length >= 4) {
+        for (var ri = 0; ri < islands.length; ri++) {
+          islands[ri].rx = 3 + rng.int(3);   // 3..5
+          islands[ri].ry = 2 + rng.int(3);   // 2..4
+        }
+        for (var si = 0; si < islands.length; si++) {
+          var is = islands[si];
+          for (var dy = -is.ry; dy <= is.ry; dy++) for (var dx = -is.rx; dx <= is.rx; dx++) {
+            var fx = is.x + dx, fy = is.y + dy;
+            if (fx < 0 || fy < 0 || fx >= w || fy >= h) continue;
+            if ((dx * dx) / (is.rx * is.rx) + (dy * dy) / (is.ry * is.ry) <= 1) t[idx(w, fx, fy)] = FLOOR;
+          }
+        }
+        // мосты: каждый следующий остров соединяется с ближайшим из уже подключённых (дерево).
+        bridges = [];
+        var bridgeSeen = {};
+        for (var bi = 1; bi < islands.length; bi++) {
+          var best = null, bestD = Infinity;
+          for (var bj = 0; bj < bi; bj++) {
+            var bdx = islands[bj].x - islands[bi].x, bdy = islands[bj].y - islands[bi].y;
+            if (bdx * bdx + bdy * bdy < bestD) { bestD = bdx * bdx + bdy * bdy; best = islands[bj]; }
+          }
+          var px = islands[bi].x, py = islands[bi].y;
+          var horizFirst = (rng.int(2) === 0);
+          var carveBridgeCell = function (bx, by) {
+            if (bx < 0 || by < 0 || bx >= w || by >= h) return;
+            if (!bridgeSeen[bx + ',' + by]) { bridgeSeen[bx + ',' + by] = 1; bridges.push({ x: bx, y: by }); }
+            if (t[idx(w, bx, by)] !== FLOOR) t[idx(w, bx, by)] = FLOOR;
+          };
+          if (horizFirst) {
+            while (px !== best.x) { px += (best.x > px) ? 1 : -1; carveBridgeCell(px, py); }
+            while (py !== best.y) { py += (best.y > py) ? 1 : -1; carveBridgeCell(px, py); }
+          } else {
+            while (py !== best.y) { py += (best.y > py) ? 1 : -1; carveBridgeCell(px, py); }
+            while (px !== best.x) { px += (best.x > px) ? 1 : -1; carveBridgeCell(px, py); }
+          }
+        }
+        comp = largestComponent(t, w, h);
+        if (comp && comp.length >= 160) break;
+      }
+      attempt++;
+      if (attempt > 32) throw new Error('procgen: no shard >= minArea for seed ' + seed);
+    }
+
+    var dist0 = bfs(t, w, h, comp[0] % w, (comp[0] / w) | 0);
+    var a = farthestFrom(t, w, h, dist0, comp);
+    var distA = bfs(t, w, h, a.x, a.y);
+    var b = farthestFrom(t, w, h, distA, comp);
+    var entry = rng_pick_end(rng, a, b);
+    var goal = (entry === a) ? b : a;
+    var dist = bfs(t, w, h, entry.x, entry.y);
+    var maxDist = b.dist;
+
+    var floorCells = [];
+    for (var fi = 0; fi < comp.length; fi++) floorCells.push({ x: comp[fi] % w, y: (comp[fi] / w) | 0 });
+
+    // свет — кристаллы: у входа, у Ядра и россыпью по островам (не блокируют клетку)
+    var crystals = [{ x: entry.x, y: entry.y }, { x: goal.x, y: goal.y }];
+    for (var cj = 0; cj < floorCells.length && crystals.length < 14; cj++) {
+      var cc = floorCells[cj];
+      if ((cc.x === entry.x && cc.y === entry.y) || (cc.x === goal.x && cc.y === goal.y)) continue;
+      var cr = (RNG.hash2(cc.x, cc.y, baseU32 ^ 0xc2a5) >>> 8) / 16777216;
+      if (cr < 0.08 && !tooClose(crystals, cc.x, cc.y, 4)) crystals.push({ x: cc.x, y: cc.y });
+    }
+    var blocked = new Uint8Array(w * h);
+
+    // стаи: в глубине (как в пещере) + свита у Ядра
+    var enemies = [];
+    var deep = floorCells.filter(function (c) {
+      var d = dist[idx(w, c.x, c.y)];
+      return d >= maxDist * 0.45 && d < maxDist - 2;
+    });
+    if (deep.length < 3) deep = floorCells.filter(function (c) { return dist[idx(w, c.x, c.y)] >= 4; });
+    var packRng = RNG.makeRng((baseU32 ^ 0xc0ffee) >>> 0);
+    for (var p = 0; p < P.enemyPacks && deep.length > 0; p++) {
+      var anchor = deep[packRng.int(deep.length)];
+      if (tooClose(enemies, anchor.x, anchor.y, 6)) continue;
+      for (var k = 0; k < P.packSize; k++) {
+        var ox = packRng.range(-1, 1), oy = packRng.range(-1, 1);
+        var ex = anchor.x + ox, ey = anchor.y + oy;
+        if (ex < 0 || ey < 0 || ex >= w || ey >= h) continue;
+        if (t[idx(w, ex, ey)] !== FLOOR) continue;
+        enemies.push({ x: ex, y: ey, pack: p });
+      }
+    }
+    for (var g = 0; g < P.goalGuard; g++) {
+      var gx = goal.x + (g === 0 ? -1 : 1);
+      if (gx >= 0 && gx < w && t[idx(w, gx, goal.y)] === FLOOR) enemies.push({ x: gx, y: goal.y, pack: 'goal' });
+      else if (t[idx(w, goal.x, goal.y - 1)] === FLOOR && g === 0) enemies.push({ x: goal.x, y: goal.y - 1, pack: 'goal' });
+    }
+    enemies = enemies.filter(function (e) { return dist[idx(w, e.x, e.y)] >= 4; });
+    var nearGoalCount = 0;
+    for (var gi0 = 0; gi0 < enemies.length; gi0++)
+      if (Math.abs(enemies[gi0].x - goal.x) + Math.abs(enemies[gi0].y - goal.y) <= 3) nearGoalCount++;
+    var gdirs = [[-1, 0], [1, 0], [0, -1], [0, 1], [-1, -1], [1, 1], [1, -1], [-1, 1]];
+    for (var gd = 0; gd < gdirs.length && nearGoalCount < P.goalGuard; gd++) {
+      var gx2 = goal.x + gdirs[gd][0], gy2 = goal.y + gdirs[gd][1];
+      if (gx2 < 1 || gy2 < 1 || gx2 >= w - 1 || gy2 >= h - 1) continue;
+      if (t[idx(w, gx2, gy2)] !== FLOOR) continue;
+      var dup = false;
+      for (var ei = 0; ei < enemies.length; ei++)
+        if (enemies[ei].x === gx2 && enemies[ei].y === gy2) { dup = true; break; }
+      if (dup) continue;
+      enemies.push({ x: gx2, y: gy2, pack: 'top' + gd });
+      nearGoalCount++;
+    }
+    assignEnemyKinds(enemies, P.portal, baseU32);
+    for (var ki = 0; ki < enemies.length; ki++) delete enemies[ki].pack;
+    var guardian = findGuardianCell(t, w, h, goal, enemies, blocked);
+
+    return {
+      seed: String(seed), seedU32: baseU32, type: 'shard',
+      w: w, h: h, tiles: t, blocked: blocked,
+      entry: entry, goal: goal, core: { x: goal.x, y: goal.y },
+      guardianSpawn: guardian, maxDist: maxDist,
+      torches: [], crystals: crystals, decor: [],
+      islands: islands, bridges: bridges,
       enemySpawns: enemies,
       params: { enemyPacks: P.enemyPacks, packSize: P.packSize, goalGuard: P.goalGuard, portal: P.portal },
       floorCells: floorCells
@@ -366,6 +513,7 @@
     return {
       seed: String(seed),
       seedU32: RNG.seedToU32(seed),
+      type: 'hub',
       w: w, h: h,
       tiles: tiles,
       blocked: blocked,
@@ -467,9 +615,10 @@
 
   // компактная сигнатура планировки — для тестов воспроизводимости
   function layoutSignature(map) {
-    var s = map.tiles.join('');
+    var s = (map.type || 'cave') + ':' + map.tiles.join('');
     s += '|' + map.entry.x + ',' + map.entry.y + '->' + map.goal.x + ',' + map.goal.y;
     s += '|' + map.torches.map(function (c) { return c.x + ':' + c.y; }).join(',');
+    if (map.crystals) s += '|c' + map.crystals.map(function (c) { return c.x + ':' + c.y; }).join(',');
     s += '|' + map.decor.map(function (c) { return c.x + ':' + c.y + ':' + c.type; }).join(',');
     s += '|' + map.enemySpawns.map(function (c) { return c.x + ':' + c.y; }).join(',');
     if (map.guardianSpawn) s += '|g' + map.guardianSpawn.x + ':' + map.guardianSpawn.y;
@@ -479,6 +628,7 @@
   Magic.ProcGen = {
     WALL: WALL, FLOOR: FLOOR, DIRS4: DIRS4,
     generate: generate,
+    generateShard: generateShard,
     generateHub: generateHub,
     bfs: bfs,
     isWalkable: isWalkable,

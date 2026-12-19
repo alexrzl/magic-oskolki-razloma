@@ -95,3 +95,19 @@
 - **HUD/рендер:** `render.potionRect()` — пояс «Зелья k/3 · Q / клик — выпить» (слева от слотов способностей); в хабе при `hub.grave` — тёплый след зоны 1×2 (#8A4F12), камень-маркер с подписью «Могила · портал №N»; подпись «Алтарь зелий · 10 зол. за зелье» над центральным костром. `ui.potions`, `ui.beltMax`.
 - **Сейв v6 (`prj/js/save.js`):** `hero.potions` (0..BELT_MAX) и `run.grave` (или null) в снимке и валидации (предметы могилы проверяются как экипировка; пустая могила невалидна). Миграция v5→v6: `hero.potions=0`, `run.grave=null`. Цепочка v1→…→v6. `restore` передаёт potions и grave в `Run.create`.
 - **Проверки:** `prj/tests/grave.test.js` 50; браузер `verify-m2-04.js` 19/19.
+
+## Типы уровней: Осколок (M3-01, `prj/js/procgen.js`, `prj/js/run.js`, `prj/js/render.js`)
+
+- **Тип:** `map.type`: `cave` | `shard` | `hub`. `Run.levelType(seed, portal)`: портал 1 — всегда `cave` (обучение), портал 2 — `shard`, 3+ — детерминированный жребий `seedToU32(seed) % 2`. `Run.enterPortal` передаёт `procgenOpts.type` в `Sim.createRun` (без изменений сигнатуры Sim).
+- **`ProcGen.generateShard(seed, opts)`** (и `generate(seed,{type:'shard'})`): 5 эллиптических островов (rx 3–5, ry 2–4; центры ≥8), 1-клеточные L-мосты к ближайшему подключённому острову; пустота = WALL, `blocked` — нули. Кристаллы (`map.crystals`): вход, Ядро и до 14 по островам (не блокируют); `torches=[]`, `decor=[]`; `islands`, `bridges` — для отладки/тестов. Вход/Ядро — диаметр BFS; стаи в глубине (как в пещере), свита у Ядра, `findGuardianCell`, `assignEnemyKinds` (portal). Возвращает все поля пещерной карты (`core`, `guardianSpawn`, `maxDist`, `params`, `floorCells`, ...).
+- **Рендер (`render.js`):** для `map.type==='shard'` в `bakeFloor` под плитами рисуется 14px «толщина» обрыва (`umbra.wallSide`/`wallEdge`); стены-кубы и `drawWallRims` отключены (пустота). `drawCrystal` — три шпиля `crystal.deep/base/light`, пульс; `drawGlow`/`drawDarkness` добавляют световые дыры по `map.crystals` (TORCH_LIGHT-радиус). HUD: «Портал №N · Осколок/Пещера» + название сложности.
+- **Проверки:** `prj/tests/m3.test.js` (осколок на 20 сидах, детерминизм, levelType 1/2/3+), браузер `verify-m3.js` (screenshot осколка, клик-движение).
+
+## Сложность и кривая роста (M3-02, `prj/js/run.js`, `sim.js`, `save.js`, `game.js`)
+
+- **Пресеты `Run.DIFFICULTIES`** (черновик, decision-log): `easy` «Лёгкая» hpMul 0.8 / damageMul 0.7 / packDelta −1; `normal` 1 / 1 / 0; `hard` «Сложная» 1.3 / 1.25 / +1. `Run.difficulty(N, tier)`: packs = max(1, 2+N+Δ); enemyHpMul = (1+0.15·(N−1))·hpMul; enemyDamageMul = (1+0.08·(N−1))·damageMul. `normal` — прежняя формула.
+- **Симуляция:** `Sim.createRun(seed,{enemyDamageMul})` → `sim.enemyDamageMul` (default 1); helper `scaledEnemyDamage(sim, base)=max(1,round(base·mul))` применяется к ближнему удару, рывку волка, волне Ядра, вражеским снарядам; dps яда/поджога умножается на mul при наложении. Урон героя/питомцев не масштабируется.
+- **Run:** `run.difficulty` (normal по умолчанию; `Run.create({difficulty})`); `enterPortal` передаёт `enemyDamageMul` и `type`; лог `portalEntered {type, difficulty}`; новые забеги наследуют выбранный пресет; `revive`/`startInfinite` не меняют.
+- **UI:** на титуле три кнопки сложности (`titleDifficultyRect(i)`, «Сложность: …», выбранная — рамка `amber.flame` 2px); клик меняет `ui.selectedDifficulty` (normal по умолчанию), `startRun` передаёт его в `Run.create`; HUD показывает название сложности. `ui.difficulty`.
+- **Сейв v7:** `run.difficulty` (валидация по `Run.DIFFICULTY_IDS`); миграция v6→v7 → `difficulty='normal'`; `restore` передаёт difficulty.
+- **Проверки:** `m3.test.js` (формулы 3 пресетов, packs/hp/dmg на уровне, реальный удар ×2, сейв v7/миграция), `verify-m3.js` 11/11 (клики сложности, hard/normal/easy, портал №2 — осколок).

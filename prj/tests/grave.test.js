@@ -1,4 +1,4 @@
-/* Проверки M2-04: могила, зелья, пояс, алтарь, сейв v6 и миграция v5→v6.
+/* Проверки M2-04: могила, зелья, пояс, алтарь, сейв v7 и миграция v5→v7.
    Запуск: node prj/tests/grave.test.js */
 'use strict';
 require('../js/rng.js');
@@ -225,7 +225,7 @@ function allNull(eq) { return !eq.weapon && !eq.armor && !eq.amulet; }
     run.hero.gold === Loot.salvageValue(worse), JSON.stringify(res));
 })();
 
-// ============ 7. Сейв v6: round-trip могилы/зелий, миграция v5→v6, валидация ============
+// ============ 7. Сейв v7: round-trip могилы/зелий, миграция v5→v7, валидация ============
 (function () {
   var run = Run.create('m204-save');
   run.hero.potions = 2;
@@ -233,14 +233,14 @@ function allNull(eq) { return !eq.weapon && !eq.armor && !eq.amulet; }
   run.portal = 3; run.sealed = 2;
   die(run);
   var snap = Save.snapshot(run, 1700000000000);
-  check('снимок v6: schema 6, hero.potions=2, run.grave с portal 3 и предметом',
-    snap.schema === 6 && snap.hero.potions === 2 && snap.run.grave && snap.run.grave.portal === 3 &&
+  check('снимок v7: schema 7, hero.potions=2, run.grave с portal 3 и предметом',
+    snap.schema === 7 && snap.hero.potions === 2 && snap.run.grave && snap.run.grave.portal === 3 &&
     !!snap.run.grave.equipment.weapon, 'schema=' + snap.schema);
-  check('validate(snapshot v6) — без ошибок', Save.validate(snap).length === 0, Save.validate(snap).join(','));
+  check('validate(snapshot v7) — без ошибок', Save.validate(snap).length === 0, Save.validate(snap).join(','));
   var raw = JSON.stringify(snap);
   var parsed = Save.parse(raw);
-  check('parse round-trip: ok, schema 6, grave и potions на месте',
-    parsed.ok && parsed.save.schema === 6 && parsed.save.hero.potions === 2 && parsed.save.run.grave.portal === 3);
+  check('parse round-trip: ok, schema 7, grave и potions на месте',
+    parsed.ok && parsed.save.schema === 7 && parsed.save.hero.potions === 2 && parsed.save.run.grave.portal === 3);
   var restored = Save.restore(parsed.save);
   check('restore из state=dead: grave/портал/опыт/зелья перенесены; revive → могила жива',
     restored.state === 'dead' && restored.grave && restored.grave.portal === 3 && restored.hero.potions === 2 &&
@@ -250,16 +250,16 @@ function allNull(eq) { return !eq.weapon && !eq.armor && !eq.amulet; }
   check('после restore и возврата к порталу №3 вещи с могилы забираются', rr.ok === true && restored.grave === null &&
     !!restored.hero.equipment.weapon);
 
-  // миграция v5→v6: сейв без potions/grave
+  // миграция v5→v7: сейв без potions/grave
   var v5run = Run.create('m204-v5');
   var v5 = JSON.parse(JSON.stringify(Save.snapshot(v5run, 1700000000000)));
   delete v5.hero.potions; delete v5.run.grave; v5.schema = 5;
   var mig = Save.parse(JSON.stringify(v5));
-  check('миграция v5→v6: ok, migratedFrom=5, schema=6, potions=0, grave=null',
-    mig.ok && mig.migratedFrom === 5 && mig.save.schema === 6 && mig.save.hero.potions === 0 && mig.save.run.grave === null,
+  check('миграция v5→v7: ok, migratedFrom=5, schema=7, potions=0, grave=null',
+    mig.ok && mig.migratedFrom === 5 && mig.save.schema === 7 && mig.save.hero.potions === 0 && mig.save.run.grave === null,
     JSON.stringify(mig.ok ? { from: mig.migratedFrom, schema: mig.save.schema, p: mig.save.hero.potions, g: mig.save.run.grave } : mig));
   var migRest = Save.restore(mig.save);
-  check('после миграции v5→v6 restore работает: пустой пояс, без могилы',
+  check('после миграции v5→v7 restore работает: пустой пояс, без могилы',
     migRest.hero.potions === 0 && migRest.grave === null);
 
   // валидация новых полей

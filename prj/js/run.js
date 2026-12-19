@@ -19,10 +19,36 @@
     return String(runSeed) + ':p' + portal + ':v' + visit;
   }
 
-  // Черновые числа сложности по номеру портала (docs/03-procgen.md, decision-log 2026-12-13):
-  // паков = 2 + N; HP врагов ×(1 + 0.15·(N−1)). Растёт и дальше 5-го портала (бесконечный режим).
-  function difficulty(n) {
-    return { enemyPacks: 2 + n, enemyHpMul: 1 + 0.15 * (n - 1) };
+  // M3-02: три пресета сложности (черновые числа — decision-log 2026-12-19).
+  var DIFFICULTIES = {
+    easy:   { id: 'easy',   name: 'Лёгкая',  hpMul: 0.8,  damageMul: 0.7,  packDelta: -1 },
+    normal: { id: 'normal', name: 'Обычная', hpMul: 1,    damageMul: 1,    packDelta: 0 },
+    hard:   { id: 'hard',   name: 'Сложная', hpMul: 1.3,  damageMul: 1.25, packDelta: 1 }
+  };
+  var DIFFICULTY_IDS = ['easy', 'normal', 'hard'];
+  function normalizeDifficulty(v) { return DIFFICULTY_IDS.indexOf(v) >= 0 ? v : 'normal'; }
+
+  // Черновые числа сложности по номеру портала (docs/03-procgen.md, decision-log 2026-12-13, M3-02):
+  // паков = 2 + N (+пресет); HP врагов ×(1 + 0.15·(N−1)); урон врагов ×(1 + 0.08·(N−1));
+  // пресет — множители поверх. Растёт и дальше 5-го портала (бесконечный режим).
+  function difficulty(n, tier) {
+    var d = DIFFICULTIES[normalizeDifficulty(tier)];
+    var nn = Math.max(1, Math.floor(n || 1));
+    return {
+      enemyPacks: Math.max(1, 2 + nn + d.packDelta),
+      enemyHpMul: (1 + 0.15 * (nn - 1)) * d.hpMul,
+      enemyDamageMul: (1 + 0.08 * (nn - 1)) * d.damageMul
+    };
+  }
+
+  // M3-01: тип уровня. Портал 1 — всегда пещера (обучение), портал 2 — осколок, далее жребий
+  // по сиду уровня (детерминирован). Возвращает 'cave' | 'shard'.
+  function levelType(seed, portal) {
+    var n = (typeof portal === 'number' && portal >= 1) ? Math.floor(portal) : 1;
+    if (n === 1) return 'cave';
+    if (n === 2) return 'shard';
+    var u = Magic.RNG.seedToU32(String(seed)) >>> 0;
+    return (u % 2 === 0) ? 'cave' : 'shard';
   }
 
   function freshRecords() { return { best: null, runs: 0 }; }
@@ -83,6 +109,7 @@
     var hero = normalizeHero(opts.hero);
     if (typeof opts.classId === 'string' && Magic.Classes.isClass(opts.classId)) hero.classId = opts.classId;
     var grave = normalizeGrave(opts.grave);
+    var difficultyId = normalizeDifficulty(opts.difficulty);
     function heroMaxHp() { return Magic.Classes.maxHp(hero.classId, hero.level); }
     var maxHp = heroMaxHp();
     var startHp = (typeof opts.hp === 'number') ? opts.hp : maxHp;
@@ -99,6 +126,7 @@
       kills: 0,            // убито врагов за забег (сумма по посещённым уровням)
       infinite: false,     // флаг бесконечного режима (порталы №6+ без победы)
       recordBeaten: false, // текущий забег побил рекорд (золотая пометка на экране победы)
+      difficulty: difficultyId, // M3-02: easy | normal | hard — выбор на стартовом экране
       records: records,    // прогресс рекордов: { best: {portals,timeSec,kills}|null, runs }
       hero: hero,          // M2-01/M2-02: { classId, level, xp, gold, equipment }
       grave: grave,        // M2-04: { portal, equipment } | null — вещи, оставленные на могиле при гибели
@@ -175,19 +203,21 @@
       run.visits[run.portal] = v + 1;
       var seed = levelSeed(run.seed, run.portal, v);
       // docs/03-procgen.md: плотность и сила стай растут с номером портала (черновые числа — decision-log)
-      var d = difficulty(run.portal);
+      var d = difficulty(run.portal, run.difficulty);
+      var lt = levelType(seed, run.portal);
       run.level = Magic.Sim.createRun(seed, {
         hp: run.playerHp,
         mods: heroMods(),
         classId: hero.classId,
         level: hero.level,
         xp: hero.xp,
-        procgenOpts: { enemyPacks: d.enemyPacks, portal: run.portal },
-        enemyHpMul: d.enemyHpMul
+        procgenOpts: { enemyPacks: d.enemyPacks, portal: run.portal, type: lt },
+        enemyHpMul: d.enemyHpMul,
+        enemyDamageMul: d.enemyDamageMul
       });
       run.state = 'level';
       run.scene = run.level;
-      run.log('portalEntered', { portal: run.portal, visit: v, seed: seed });
+      run.log('portalEntered', { portal: run.portal, visit: v, seed: seed, type: lt, difficulty: run.difficulty });
       return true;
     };
 
@@ -435,5 +465,6 @@
     };
   }
 
-  Magic.Run = { create: create, levelSeed: levelSeed, CONFIG: RUN, HUB: HUB, difficulty: difficulty, victoryStats: victoryStats };
+  Magic.Run = { create: create, levelSeed: levelSeed, CONFIG: RUN, HUB: HUB, difficulty: difficulty, levelType: levelType,
+    DIFFICULTIES: DIFFICULTIES, DIFFICULTY_IDS: DIFFICULTY_IDS, normalizeDifficulty: normalizeDifficulty, victoryStats: victoryStats };
 })(typeof globalThis !== 'undefined' ? globalThis : this);

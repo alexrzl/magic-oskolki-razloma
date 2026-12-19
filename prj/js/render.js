@@ -56,6 +56,25 @@
       floorCtx.setTransform(1, 0, 0, 1, fox, foy);
       floorOffset = { x: fox, y: foy };
       var cols = [P.umbra.floorBase, P.umbra.floorLight, P.umbra.floorDark];
+      // M3-01: осколок — острова парят: под плитами видна «толща» обрыва (тёмная боковая грань)
+      if (m.type === 'shard') {
+        for (var sy2 = 0; sy2 < m.h; sy2++) for (var sx2 = 0; sx2 < m.w; sx2++) {
+          if (m.tiles[sy2 * m.w + sx2] !== Magic.ProcGen.FLOOR) continue;
+          var prc0 = project(sx2, sy2);
+          floorCtx.fillStyle = P.umbra.wallSide;
+          diamond(floorCtx, prc0.sx, prc0.sy + 14, TW, TH);
+          floorCtx.fill();
+          floorCtx.strokeStyle = P.umbra.wallEdge;
+          floorCtx.lineWidth = 1;
+          floorCtx.beginPath();
+          floorCtx.moveTo(prc0.sx - TW / 2, prc0.sy);
+          floorCtx.lineTo(prc0.sx - TW / 2, prc0.sy + 14);
+          floorCtx.lineTo(prc0.sx, prc0.sy + TH / 2 + 14);
+          floorCtx.lineTo(prc0.sx + TW / 2, prc0.sy + 14);
+          floorCtx.lineTo(prc0.sx + TW / 2, prc0.sy);
+          floorCtx.stroke();
+        }
+      }
       for (var y = 0; y < m.h; y++) {
         for (var x = 0; x < m.w; x++) {
           if (m.tiles[y * m.w + x] !== Magic.ProcGen.FLOOR) continue;
@@ -222,6 +241,7 @@
       var items = [];
       for (var y = 0; y < m.h; y++) {
         for (var x = 0; x < m.w; x++) {
+          if (m.type === 'shard') continue;   // M3-01: в осколке нет каменных стен-кубов — пустота
           if (m.tiles[y * m.w + x] !== Magic.ProcGen.WALL) continue;
           // рисуем только стены у пола (сплошная толща скалы за кадром не видна)
           var near = false;
@@ -249,6 +269,11 @@
       for (var i = 0; i < m.torches.length; i++) {
         var tc = m.torches[i];
         items.push({ depth: tc.x + tc.y + 0.3, kind: 'torch', obj: tc, pr: project(tc.x, tc.y) });
+      }
+      // M3-01: кристаллы-светильники осколка
+      if (m.crystals) for (var cri = 0; cri < m.crystals.length; cri++) {
+        var crc = m.crystals[cri];
+        items.push({ depth: crc.x + crc.y + 0.3, kind: 'crystal', obj: crc, pr: project(crc.x, crc.y) });
       }
       // M2-04: могила в хабе — тёплый след 1×2 и камень-маркер (если есть что вернуть)
       if (sim.hub && sim.grave && sim.graveZone) {
@@ -289,6 +314,7 @@
         if (it.kind === 'wall') drawWall(it.x, it.y, it.pr);
         else if (it.kind === 'decor') drawDecor(it.obj, it.pr);
         else if (it.kind === 'torch') drawTorch(it.pr, sim.time, it.obj.x * 7 + it.obj.y * 13);
+        else if (it.kind === 'crystal') drawCrystal(it.pr, sim.time, it.obj.x * 7 + it.obj.y * 13);
         else if (it.kind === 'core') drawCore(it.pr, sim, sim.time);
         else if (it.kind === 'goal') drawGoal(it.pr, sim.time, ui && ui.portal ? ui.portal : 0);
         else if (it.kind === 'entry') drawEntry(it.pr, sim.time);
@@ -305,6 +331,27 @@
         else if (it.kind === 'grave') drawGrave(it.obj, it.pr);
       }
       if (sim.hub && sim.altar) drawAltarLegend(project(sim.altar.x, sim.altar.y));
+    }
+
+    // M3-01: кристалл-светильник осколка (три шпиля, циан; мягкая пульсация)
+    function drawCrystal(pr, t, phase) {
+      ctx.save();
+      ctx.translate(pr.sx, pr.sy);
+      var pulse = 0.85 + 0.15 * Math.sin(t * 3 + phase);
+      ctx.globalAlpha = 0.5; ctx.fillStyle = P.umbra.void;
+      ctx.beginPath(); ctx.ellipse(0, 0, 15, 6, 0, 0, Math.PI * 2); ctx.fill();
+      ctx.globalAlpha = 1;
+      ctx.fillStyle = P.crystal.deep;
+      poly([[-11, -3], [-8, -25], [-2, -10]]); ctx.fill();
+      poly([[4, -3], [9, -22], [13, -5]]); ctx.fill();
+      ctx.fillStyle = P.crystal.base;
+      poly([[-4, -2], [1, -38], [7, -7]]); ctx.fill();
+      ctx.fillStyle = P.crystal.light;
+      poly([[-1, -10], [1, -32], [3, -10]]); ctx.fill();
+      ctx.globalAlpha = 0.55 * pulse;
+      ctx.strokeStyle = P.crystal.light; ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.ellipse(0, -8, 16, 8, 0, 0, Math.PI * 2); ctx.stroke();
+      ctx.restore();
     }
 
     // M2-04: зона могилы 1×2 — едва тёплый след #8A4F12 (specs/hub-mezhumirye.md)
@@ -1022,6 +1069,10 @@
         var pr = project(tc.x, tc.y);
         radial(pr.sx, pr.sy - 28, 46, P.amber.flame, 0.30 + 0.05 * Math.sin(sim.time * 6 + i * 2.3));
       }
+      if (m.crystals) for (var ci = 0; ci < m.crystals.length; ci++) {
+        var ccp = project(m.crystals[ci].x, m.crystals[ci].y);
+        radial(ccp.sx, ccp.sy - 24, 44, P.crystal.base, 0.26 + 0.06 * Math.sin(sim.time * 3 + ci * 1.7));
+      }
       var gsrc = sim.core || m.goal;
       if (gsrc.state !== 'dead') {
         var g = project(gsrc.x, gsrc.y);
@@ -1103,6 +1154,13 @@
         var sx = W / 2 + (pr.sx - cam.x) * cam.zoom, sy = H / 2 + (pr.sy - cam.y) * cam.zoom;
         if (sx < -TORCH_LIGHT || sx > W + TORCH_LIGHT || sy < -TORCH_LIGHT || sy > H + TORCH_LIGHT) continue;
         hole(sx, sy - 20 * cam.zoom, TORCH_LIGHT * cam.zoom * (0.95 + 0.05 * Math.sin(sim.time * 4 + i)), 1);
+      }
+      if (m.crystals) for (var ci = 0; ci < m.crystals.length; ci++) {
+        var ccr = m.crystals[ci];
+        var cpr = project(ccr.x, ccr.y);
+        var csx = W / 2 + (cpr.sx - cam.x) * cam.zoom, csy = H / 2 + (cpr.sy - cam.y) * cam.zoom;
+        if (csx < -TORCH_LIGHT || csx > W + TORCH_LIGHT || csy < -TORCH_LIGHT || csy > H + TORCH_LIGHT) continue;
+        hole(csx, csy - 24 * cam.zoom, TORCH_LIGHT * cam.zoom * (0.9 + 0.05 * Math.sin(sim.time * 3 + ci)), 0.92);
       }
       var pp = Magic.Sim.lerpPos(sim.player);
       var ppr = project(pp.x, pp.y);
@@ -1200,13 +1258,15 @@
       ctx.font = '12px "Inter","IBM Plex Sans",system-ui,sans-serif';
       ctx.fillStyle = P.ui.textDim;
       ctx.textAlign = 'left';
-      var scene = sim.hub ? 'Междумирье' : 'Портал №' + (ui.portal || 1);
+      var scene = sim.hub ? 'Междумирье'
+        : ('Портал №' + (ui.portal || 1) + ((sim.map && sim.map.type === 'shard') ? ' · Осколок' : ' · Пещера'));
       var sealTotal = ui.totalPortals || 5;
       // бесконечный режим (M1-03): запечатано больше 5 — без знаменателя, с пометкой режима
       var sealTxt = ui.sealed > sealTotal
         ? ' · запечатано ' + ui.sealed + ' · бесконечный режим'
         : ' · запечатано ' + (ui.sealed || 0) + '/' + sealTotal;
-      ctx.fillText(scene + sealTxt + ' · ' + Math.round(ui.fps) + ' fps', 12, 20);
+      var dInfo = Magic.Run && Magic.Run.DIFFICULTIES && Magic.Run.DIFFICULTIES[ui.difficulty || 'normal'];
+      ctx.fillText(scene + sealTxt + ' · ' + Math.round(ui.fps) + ' fps' + (!sim.hub && dInfo ? ' · ' + dInfo.name : ''), 12, 20);
       // M2-02: класс · уровень · опыт (слева сверху, вторая строка)
       var CLS = Magic.Classes ? Magic.Classes.get(sim.player.classId) : null;
       if (CLS) {
@@ -1364,6 +1424,7 @@
     // объёмом и вне луж света (иначе куб в тени = чёрный ромб-«дыра»)
     function drawWallRims(sim) {
       var m = sim.map;
+      if (m.type === 'shard') return;   // M3-01: в осколке нет каменных стен-кубов
       var h = WALL_EXTRUDE;
       var vwx = worldView.w / 2, vwy = worldView.h / 2;
       ctx.strokeStyle = P.umbra.wallEdge;

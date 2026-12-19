@@ -7,7 +7,7 @@
 
   var SAVE = {
     FORMAT: 'magic-oskolki-razloma/save',
-    SCHEMA: 6,                        // v1 — плоский run, v2 — конверт, v3 — счёт/рекорды, v4 — золото/экипировка, v5 — класс/опыт (M2-02), v6 — зелья/могила (M2-04)
+    SCHEMA: 7,                        // v1 — плоский run, v2 — конверт, v3 — счёт/рекорды, v4 — золото/экипировка, v5 — класс/опыт (M2-02), v6 — зелья/могила (M2-04), v7 — сложность (M3-02)
     KEY: 'magic.save',                // основной ключ localStorage
     BACKUP_KEY: 'magic.save.backup',  // сырой старый сейв, перенесённый миграцией
     BROKEN_KEY: 'magic.save.broken',  // сырой повреждённый/чужой сейв
@@ -88,6 +88,8 @@
       if (!isNum(r.time) || r.time < 0) e.push('run.time');
       if (!isInt(r.number) || r.number < 1) e.push('run.number');
       if (typeof r.infinite !== 'boolean') e.push('run.infinite');
+      var diffIds = (Magic.Run && Magic.Run.DIFFICULTY_IDS) || ['easy', 'normal', 'hard'];
+      if (diffIds.indexOf(r.difficulty) < 0) e.push('run.difficulty');
       if (!isInt(r.kills) || r.kills < 0) e.push('run.kills');
       if (typeof r.recordBeaten !== 'boolean') e.push('run.recordBeaten');
       if (!isObj(r.visits)) e.push('run.visits');
@@ -234,7 +236,20 @@
       records: clone(old.records)
     };
   }
-  var MIGRATIONS = { 1: migrateV1toV2, 2: migrateV2toV3, 3: migrateV3toV4, 4: migrateV4toV5, 5: migrateV5toV6 };
+  // v6 (M2-04) → v7 (M3-02): сложность (по умолчанию обычная)
+  function migrateV6toV7(old) {
+    var r = clone(old.run);
+    r.difficulty = 'normal';
+    return {
+      format: SAVE.FORMAT,
+      schema: 7,
+      savedAt: isNum(old.savedAt) ? old.savedAt : 0,
+      hero: clone(old.hero),
+      run: r,
+      records: clone(old.records)
+    };
+  }
+  var MIGRATIONS = { 1: migrateV1toV2, 2: migrateV2toV3, 3: migrateV3toV4, 4: migrateV4toV5, 5: migrateV5toV6, 6: migrateV6toV7 };
 
   function schemaOf(obj) {
     if (!isObj(obj)) return null;
@@ -360,6 +375,7 @@
         infinite: !!run.infinite,
         kills: (isInt(run.kills) && run.kills >= 0) ? run.kills : 0,
         recordBeaten: !!run.recordBeaten,
+        difficulty: (Magic.Run && Magic.Run.DIFFICULTY_IDS.indexOf(run.difficulty) >= 0) ? run.difficulty : 'normal',
         grave: graveSnap
       },
       records: records
@@ -419,7 +435,8 @@
         potions: save.hero.potions,
         equipment: clone(save.hero.equipment)
       },
-      grave: save.run.grave ? clone(save.run.grave) : null
+      grave: save.run.grave ? clone(save.run.grave) : null,
+      difficulty: r.difficulty
     });
     run.time = isNum(r.time) ? r.time : 0;
     run.kills = r.kills;
