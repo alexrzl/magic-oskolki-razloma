@@ -34,17 +34,15 @@
     var hasProfile = false;   // M2-02: есть ли профиль героя (сейв) для переноса в новый забег
     var lastScene = null;
     function startRun(classId) {
-      var carry = hasProfile && run;
-      var rec = carry ? run.records : Magic.Save.emptyRecords();
-      var heroPrev = carry ? run.hero : null;   // M2-01: золото/экипировка переносятся
+      // Запрос владельца 2026-12-19: «Новая игра»/«Новый забег» — полный сброс прогресса героя:
+      // уровень/опыт, золото, зелья, экипировка, могила и запомненный слот начинаются заново.
+      // Рекорды (лучший забег) остаются мета-статистикой; класс и сложность — выбор с титула.
+      var carryRecords = hasProfile && run;
+      var rec = carryRecords ? run.records : Magic.Save.emptyRecords();
       var cls = (typeof classId === 'string' && Magic.Classes.isClass(classId)) ? classId
-        : (heroPrev && heroPrev.classId) || ui.selectedClass || 'warrior';
-      // Запоминание способности (запрос владельца 2026-12-19): тот же класс — тот же слот; новый класс — слот 1.
-      var prevSlot = (carry && run && run.hero && run.hero.classId === cls) ? (run.selectedAbility || 0) : 0;
-      var prevGrave = (carry && run) ? (run.grave || null) : null;   // M2-04: могила переживает новый забег
-      run = Magic.Run.create(newSeed(), { records: rec, hero: heroPrev, classId: cls, grave: prevGrave,
-        difficulty: ui.selectedDifficulty });
-      run.selectedAbility = prevSlot;
+        : (run && run.hero && run.hero.classId) || ui.selectedClass || 'warrior';
+      run = Magic.Run.create(newSeed(), { records: rec, classId: cls, difficulty: ui.selectedDifficulty });
+      run.selectedAbility = 0;
       hasProfile = true;
       ui.selectedClass = cls;
       ui.selectedDifficulty = run.difficulty;
