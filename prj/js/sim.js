@@ -13,7 +13,10 @@
       attackHitAt: 0.24,   // кадр 3 — момент нанесения (спека героя)
       damage: 25,
       arcCos: 0.5,         // дуга 120°
-      range: 1.6           // тайлов от центра
+      range: 1.6,          // тайлов от центра
+      // Запрос владельца 2026-12-19: медленная регенерация HP (на баланс влияет мало):
+      // +1 HP раз в interval с, только если delay с не было урона (см. stepPlayer).
+      regen: { delay: 4, interval: 4, amount: 1 }
     },
     ratnik: {
       hp: 45,              // 2 попадания воина
@@ -137,6 +140,9 @@
     sim.player.attackSlot = 0;
     sim.player.attackAbility = null;
     sim.player.combatT = -100;
+    // Запрос владельца: таймер последнего урона и накопитель медленной регенерации HP
+    sim.player.lastHurtT = -1000;
+    sim.player.regenAcc = 0;
     // M2-03: яд/поджог (DoT по герою)
     sim.player.poisonT = 0; sim.player.poisonDps = 0; sim.player.poisonAcc = 0;
     sim.player.burnT = 0; sim.player.burnDps = 0; sim.player.burnAcc = 0;
@@ -332,6 +338,18 @@
     p.hurtFlash = Math.max(0, p.hurtFlash - dt);
     tickDots(sim, dt);
     if (sim.state === 'dying' || sim.state === 'dead') return;   // DoT добил героя; sealing — не повод стоять
+    // Медленная регенерация HP: +amount раз в interval с, если delay с не было урона;
+    // не выше maxHp. Любой урон сбрасывает таймер и накопитель (applyDamageToPlayer).
+    var rg = B.regen;
+    if (rg && p.hp > 0 && p.hp < p.maxHp && (sim.state === 'playing' || sim.state === 'sealing' || sim.state === 'sealed') &&
+        sim.time - p.lastHurtT >= rg.delay) {
+      p.regenAcc = (p.regenAcc || 0) + dt;
+      if (p.regenAcc >= rg.interval) {
+        p.regenAcc -= rg.interval;
+        p.hp = Math.min(p.maxHp, p.hp + rg.amount);
+        sim.log('playerRegen', { hp: p.hp });
+      }
+    }
     for (var ci = 0; ci < p.abilityCd.length; ci++) p.abilityCd[ci] = Math.max(0, p.abilityCd[ci] - dt);
     // M2-02: Мана регенерирует; Ярость угасает вне боя (спустя decayDelay без урона/ударов)
     var cls = Magic.Classes.get(p.classId);
@@ -628,6 +646,8 @@
     p.hp -= actual;
     p.hurtFlash = 0.2;
     p.combatT = sim.time;
+    p.lastHurtT = sim.time;       // регенерация HP: таймер «вне урона» начинается заново
+    p.regenAcc = 0;
     var cls = Magic.Classes.get(p.classId);
     if (cls && cls.resource && cls.resource.gainDamaged) gainRage(sim, cls.resource.gainDamaged);
     sim.log('playerHit', { dmg: actual, raw: amount, hp: Math.max(0, p.hp), source: source || '' });
