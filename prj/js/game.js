@@ -180,6 +180,15 @@
       scene.inputMove(dx, dy);
       mousePath.shift();
     }
+    // Запрос владельца 2026-12-19: Маг и Призыватель применяют основную силу (слот 1)
+    // правой кнопкой мыши или клавишей Z / Я (раскладка и регистр не важны; code KeyZ —
+    // физическая клавиша Z, key.toLowerCase() — 'z'/'я' для любой раскладки/регистра).
+    function powerClass(classId) { var c = Magic.Classes.get(classId); return !!(c && c.powerKey); }
+    function keyIsPower(ev) {
+      if (ev.code === 'KeyZ') return true;
+      var k = typeof ev.key === 'string' ? ev.key.toLowerCase() : '';
+      return k === 'z' || k === 'я';
+    }
     document.addEventListener('keydown', function (ev) {
       if (ui.mode === 'title') {
         if (ev.code === 'Enter') {
@@ -213,6 +222,10 @@
         if (!scene.hub) scene.useAbility(Number(ev.code.slice(-1)) - 1);
         ev.preventDefault();
       }
+      if (keyIsPower(ev)) {
+        if (!ev.repeat && !scene.hub && powerClass(scene.player.classId)) scene.useAbility(0);
+        ev.preventDefault();
+      }
       if (ev.code === 'Equal' || ev.code === 'Minus') {
         var c = render.getCam();
         c.zoom = Math.max(1, Math.min(2, c.zoom + (ev.code === 'Equal' ? 1 : -1)));
@@ -221,6 +234,21 @@
     var mouse = { x: 0, y: 0 };
     canvas.addEventListener('mousemove', function (ev) { mouse.x = ev.clientX; mouse.y = ev.clientY; });
     canvas.addEventListener('mousedown', function (ev) {
+      // ПКМ: Маг/Призыватель применяют основную силу (слот 1), разворачиваясь к курсору.
+      if (ev.button === 2) {
+        if (ui.mode !== 'game' || ui.paused) return;
+        if (!run || run.state !== 'level' || !run.level) return;
+        var rscene = run.level;
+        if (rscene.state !== 'playing' || !powerClass(rscene.player.classId)) return;
+        var rt = render.pickTile(ev.clientX, ev.clientY);
+        var rp = rscene.player;
+        if (rt.x !== rp.x || rt.y !== rp.y) {
+          var rdx = rt.x - rp.x, rdy = rt.y - rp.y;
+          rp.dir = Math.abs(rdx) >= Math.abs(rdy) ? [rdx > 0 ? 1 : -1, 0] : [0, rdy > 0 ? 1 : -1];
+        }
+        rscene.useAbility(0);
+        return;
+      }
       if (ev.button !== 0) return;
       if (ui.mode === 'title') {
         for (var tci = 0; tci < Magic.Classes.CLASS_IDS.length; tci++) {
@@ -610,7 +638,7 @@
         ctx.font = '12px "Inter",system-ui,sans-serif';
         ctx.textAlign = 'center';
         ctx.fillStyle = P.ui.textDim;
-        ctx.fillText('WASD/стрелки — шаг · ЛКМ — идти/удар · E — портал · Space — атака · 1–3 — способности · Esc — пауза', W() / 2, 20);
+        ctx.fillText('WASD — шаг · ЛКМ — идти/удар · E — портал · Space — атака · 1–3 — способности · ПКМ/Z — сила · Esc — пауза', W() / 2, 20);
       }
       global.requestAnimationFrame(hintLoop);
     })();

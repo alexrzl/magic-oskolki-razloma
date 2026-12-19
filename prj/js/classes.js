@@ -28,7 +28,7 @@
       ]
     },
     mage: {
-      id: 'mage', name: 'Маг стихий', role: 'Дальний бой', accent: 'ice',
+      id: 'mage', name: 'Маг стихий', role: 'Дальний бой', accent: 'ice', powerKey: true,
       hp: 75, damage: 20, hpPerLevel: 7, damagePerLevel: 2,
       resource: { id: 'mana', name: 'Мана', max: 100, start: 100, regen: 6 },
       desc: ['Дальний бой · Мана восстанавливается со временем', 'Огонь (снаряд) · лёд (замедление) · молния (цепь)'],
@@ -42,7 +42,7 @@
       ]
     },
     summoner: {
-      id: 'summoner', name: 'Призыватель', role: 'Стая', accent: 'acid',
+      id: 'summoner', name: 'Призыватель', role: 'Стая', accent: 'acid', powerKey: true,
       hp: 85, damage: 16, hpPerLevel: 8, damagePerLevel: 2,
       resource: { id: 'mana', name: 'Мана', max: 100, start: 100, regen: 5 },
       desc: ['Стая · Мана восстанавливается со временем', 'Призыв: призрачный волк и саламандра из бестиария'],
