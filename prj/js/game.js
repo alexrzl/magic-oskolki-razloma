@@ -40,7 +40,8 @@
         : (heroPrev && heroPrev.classId) || ui.selectedClass || 'warrior';
       // Запоминание способности (запрос владельца 2026-12-19): тот же класс — тот же слот; новый класс — слот 1.
       var prevSlot = (carry && run && run.hero && run.hero.classId === cls) ? (run.selectedAbility || 0) : 0;
-      run = Magic.Run.create(newSeed(), { records: rec, hero: heroPrev, classId: cls });
+      var prevGrave = (carry && run) ? (run.grave || null) : null;   // M2-04: могила переживает новый забег
+      run = Magic.Run.create(newSeed(), { records: rec, hero: heroPrev, classId: cls, grave: prevGrave });
       run.selectedAbility = prevSlot;
       hasProfile = true;
       ui.selectedClass = cls;
@@ -154,9 +155,31 @@
       KeyA: [-1, 0], ArrowLeft: [-1, 0],
       KeyD: [1, 0], ArrowRight: [1, 0]
     };
+    // M2-04: действия экономики (алтарь зелий, могила, пояс).
+    function usePotionAction() {
+      var res = run.usePotion();
+      if (res.ok) note('Зелье выпито: +' + res.healed + ' HP · осталось ' + res.potions, 3);
+      else if (res.reason === 'empty') note('Зелий нет — купи у алтаря в Междумирье', 3);
+      else if (res.reason === 'full') note('Здоровье уже полное', 2);
+    }
+    function altarAction() {
+      var res = run.buyPotion();
+      if (res.ok) note('Зелье куплено: −' + res.price + ' золота · пояс ' + res.potions + '/' + Magic.Economy.beltMax(), 3);
+      else if (res.reason === 'beltFull') note('Пояс полон: ' + Magic.Economy.beltMax() + ' зелья — лимит', 3);
+      else if (res.reason === 'noGold') note('Не хватает золота: зелье стоит ' + res.price + ' (есть ' + res.gold + ')', 3);
+    }
+    function graveAction() {
+      var res = run.reclaimGrave();
+      if (res.ok) note('Вещи с могилы возвращены: ' + res.returned + (res.gold ? ' · лишнее продано: +' + res.gold + ' зол.' : ''), 4);
+      else if (res.reason === 'locked') note('Вещи с могилы вернутся, когда откроется портал №' + res.portal, 4);
+      else if (res.reason === 'noGrave') note('Могилы нет', 2);
+    }
     function interact() {
-      if (run.state === 'hub' && run.atHubPortal()) run.enterPortal();
-      else if (run.state === 'level' && run.atLevelEntry()) run.exitReverse();
+      if (run.state === 'hub') {
+        if (run.grave && run.atGrave()) { graveAction(); return; }
+        if (run.atAltar()) { altarAction(); return; }
+        if (run.atHubPortal()) run.enterPortal();
+      } else if (run.state === 'level' && run.atLevelEntry()) run.exitReverse();
     }
     // ЛКМ: клик по клетке — идти туда по BFS-маршруту; по смежному врагу/Ядру — удар.
     // Путь сбрасывается при помехе (клетка занята/непроходима) или смене сцены.
@@ -217,6 +240,7 @@
       }
       if (run.state === 'dead' || run.state === 'victory' || ui.paused) return;
       if (ev.code === 'KeyE') { interact(); return; }
+      if (ev.code === 'KeyQ') { if (!ev.repeat) usePotionAction(); ev.preventDefault(); return; }   // M2-04: выпить зелье
       var scene = run.scene;
       if (!scene || (scene.state !== 'playing' && scene.state !== 'sealing')) return;
       // одно нажатие = один шаг на клетку; автоповтор клавиши игнорируется
@@ -294,6 +318,8 @@
           }
         }
       }
+      // M2-04: клик по поясу зелий в HUD = выпить зелье
+      if (inRect(ev.clientX, ev.clientY, render.potionRect())) { usePotionAction(); return; }
       if (!scene || (scene.state !== 'playing' && scene.state !== 'sealing')) return;
       var t = render.pickTile(ev.clientX, ev.clientY);
       var tx = t.x, ty = t.y;
@@ -399,7 +425,10 @@
       return 'Время: ' + mm + ':' + (ss < 10 ? '0' : '') + ss + '   Запечатано: ' + run.sealed + '/' + run.config.totalPortals;
     }
     function drawDeathOverlay(ctx) {
-      if (!panel(ctx, 'Погиб', [runStatsLine(), 'Возврат к порталу №1'], 'Продолжить забег')) return;
+      var sub2 = (run.grave && run.grave.portal)
+        ? ('Снаряжение осталось на могиле у портала №' + run.grave.portal)
+        : 'Возврат к порталу №1';
+      if (!panel(ctx, 'Погиб', [runStatsLine(), sub2], 'Продолжить забег')) return;
     }
 
     // Экран победы по specs/screen-victory.md: панель 480×320, счёт (время/убито),
@@ -606,13 +635,23 @@
       ui.level = run.hero ? run.hero.level : 1;
       ui.xp = run.hero ? run.hero.xp : 0;
       ui.selectedAbility = run.selectedAbility || 0;         // запомненная способность (ПКМ/Z) для HUD
+      ui.potions = run.hero ? (run.hero.potions || 0) : 0;   // M2-04: пояс зелий (HUD + клик = выпить)
+      ui.beltMax = Magic.Economy.beltMax();
       if (run.lastLoot && run.lastLoot !== ui.lastLootShown) {
         ui.lastLootShown = run.lastLoot;
         var lt = run.lastLoot;
         note('Добыча: надето ' + lt.equipped.length + ' · продано ' + lt.salvaged.length + ' · +' + lt.gold + ' золота', 5);
       }
       ui.hint = null;
-      if (inGame && !ui.paused && run.state === 'hub' && run.atHubPortal()) ui.hint = 'E — войти в портал №' + run.portal;
+      if (inGame && !ui.paused && run.state === 'hub') {
+        if (run.grave && run.atGrave()) {
+          ui.hint = run.portal >= run.grave.portal
+            ? 'E — забрать вещи с могилы (портал №' + run.grave.portal + ')'
+            : 'Могила: вещи вернутся на портале №' + run.grave.portal;
+        } else if (run.atAltar()) {
+          ui.hint = 'E — купить зелье за ' + Magic.Economy.potionPrice() + ' зол. · пояс ' + (run.hero.potions || 0) + '/' + Magic.Economy.beltMax();
+        } else if (run.atHubPortal()) ui.hint = 'E — войти в портал №' + run.portal;
+      }
       if (inGame && !ui.paused && run.state === 'level' && run.level && run.level.state === 'playing' && run.atLevelEntry()) ui.hint = 'E — вернуться через обратный портал';
       followMousePath();
       if (run.scene) lastScene = run.scene;

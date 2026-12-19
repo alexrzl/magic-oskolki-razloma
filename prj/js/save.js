@@ -7,7 +7,7 @@
 
   var SAVE = {
     FORMAT: 'magic-oskolki-razloma/save',
-    SCHEMA: 5,                        // v1 — плоский run, v2 — конверт, v3 — счёт/рекорды, v4 — золото/экипировка, v5 — класс/опыт (M2-02)
+    SCHEMA: 6,                        // v1 — плоский run, v2 — конверт, v3 — счёт/рекорды, v4 — золото/экипировка, v5 — класс/опыт (M2-02), v6 — зелья/могила (M2-04)
     KEY: 'magic.save',                // основной ключ localStorage
     BACKUP_KEY: 'magic.save.backup',  // сырой старый сейв, перенесённый миграцией
     BROKEN_KEY: 'magic.save.broken',  // сырой повреждённый/чужой сейв
@@ -58,6 +58,8 @@
       if (!isNum(h.maxHp) || h.maxHp <= 0) e.push('hero.maxHp');
       else if (isNum(h.hp) && h.hp > h.maxHp) e.push('hero.hp>max');
       if (!isInt(h.gold) || h.gold < 0) e.push('hero.gold');
+      var beltMax = (Magic.Economy && Magic.Economy.CONFIG) ? Magic.Economy.CONFIG.BELT_MAX : 3;
+      if (!isInt(h.potions) || h.potions < 0 || h.potions > beltMax) e.push('hero.potions');
       if (!isObj(h.equipment)) e.push('hero.equipment');
       else {
         var slots = ['weapon', 'armor', 'amulet'];
@@ -93,6 +95,30 @@
         for (var k in r.visits) {
           if (!Object.prototype.hasOwnProperty.call(r.visits, k)) continue;
           if (!/^\d+$/.test(k) || !isInt(r.visits[k]) || r.visits[k] < 1) { e.push('run.visits.' + k); break; }
+        }
+      }
+      // M2-04: могила — null или { portal, equipment:{weapon,armor,amulet} } с хотя бы одним предметом
+      if (r.grave !== null) {
+        if (!isObj(r.grave)) e.push('run.grave');
+        else {
+          if (!isInt(r.grave.portal) || r.grave.portal < 1) e.push('run.grave.portal');
+          if (!isObj(r.grave.equipment)) e.push('run.grave.equipment');
+          else {
+            var gslots = ['weapon', 'armor', 'amulet'], gany = false;
+            var grar = (Magic.Loot && Magic.Loot.RARITIES) || ['common', 'magic', 'rare', 'legendary'];
+            for (var gsi = 0; gsi < gslots.length; gsi++) {
+              var gslot = gslots[gsi], gitem = r.grave.equipment[gslot];
+              if (gitem === null) continue;
+              if (!isObj(gitem)) { e.push('run.grave.equipment.' + gslot); continue; }
+              gany = true;
+              if (gitem.slot !== gslot) e.push('run.grave.equipment.' + gslot + '.slot');
+              if (grar.indexOf(gitem.rarity) < 0) e.push('run.grave.equipment.' + gslot + '.rarity');
+              if (typeof gitem.name !== 'string' || !gitem.name) e.push('run.grave.equipment.' + gslot + '.name');
+              if (!isInt(gitem.portal) || gitem.portal < 1) e.push('run.grave.equipment.' + gslot + '.portal');
+              if (!isNum(gitem.value) || gitem.value <= 0) e.push('run.grave.equipment.' + gslot + '.value');
+            }
+            if (!gany) e.push('run.grave.empty');
+          }
         }
       }
     }
@@ -193,7 +219,22 @@
       records: clone(old.records)
     };
   }
-  var MIGRATIONS = { 1: migrateV1toV2, 2: migrateV2toV3, 3: migrateV3toV4, 4: migrateV4toV5 };
+  // v5 (M2-02) → v6 (M2-04): пояс зелий (пустой) и могила (нет)
+  function migrateV5toV6(old) {
+    var h = clone(old.hero);
+    h.potions = 0;
+    var r = clone(old.run);
+    r.grave = null;
+    return {
+      format: SAVE.FORMAT,
+      schema: 6,
+      savedAt: isNum(old.savedAt) ? old.savedAt : 0,
+      hero: h,
+      run: r,
+      records: clone(old.records)
+    };
+  }
+  var MIGRATIONS = { 1: migrateV1toV2, 2: migrateV2toV3, 3: migrateV3toV4, 4: migrateV4toV5, 5: migrateV5toV6 };
 
   function schemaOf(obj) {
     if (!isObj(obj)) return null;
@@ -285,6 +326,15 @@
         : ((isInt(run.heroLevel) && run.heroLevel >= 1) ? Magic.Classes.xpForLevel(run.heroLevel) : 0));
     var heroLevel = Magic.Classes.levelFromXp(heroXp);
     var heroMaxHp = Magic.Classes.maxHp(classId, heroLevel);
+    var beltMax = (Magic.Economy && Magic.Economy.CONFIG) ? Magic.Economy.CONFIG.BELT_MAX : 3;
+    var heroPotions = (isInt(h.potions) && h.potions >= 0) ? Math.min(beltMax, h.potions) : 0;
+    // M2-04: могила в снимке (null, если её нет или в ней нет предметов)
+    var graveSnap = null;
+    if (run.grave && isObj(run.grave) && isInt(run.grave.portal) && run.grave.portal >= 1 && isObj(run.grave.equipment)) {
+      var ge = run.grave.equipment;
+      var gq = { weapon: ge.weapon || null, armor: ge.armor || null, amulet: ge.amulet || null };
+      if (gq.weapon || gq.armor || gq.amulet) graveSnap = { portal: run.grave.portal, equipment: gq };
+    }
     return {
       format: SAVE.FORMAT,
       schema: SAVE.SCHEMA,
@@ -296,6 +346,7 @@
         hp: heroHpOf(run, heroMaxHp),
         maxHp: heroMaxHp,
         gold: (isInt(h.gold) && h.gold >= 0) ? h.gold : 0,
+        potions: heroPotions,
         equipment: { weapon: eq.weapon || null, armor: eq.armor || null, amulet: eq.amulet || null }
       },
       run: {
@@ -308,7 +359,8 @@
         number: number,
         infinite: !!run.infinite,
         kills: (isInt(run.kills) && run.kills >= 0) ? run.kills : 0,
-        recordBeaten: !!run.recordBeaten
+        recordBeaten: !!run.recordBeaten,
+        grave: graveSnap
       },
       records: records
     };
@@ -364,8 +416,10 @@
         level: save.hero.level,
         xp: save.hero.xp,
         gold: save.hero.gold,
+        potions: save.hero.potions,
         equipment: clone(save.hero.equipment)
-      }
+      },
+      grave: save.run.grave ? clone(save.run.grave) : null
     });
     run.time = isNum(r.time) ? r.time : 0;
     run.kills = r.kills;
