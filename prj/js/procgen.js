@@ -20,7 +20,8 @@
     mushChance: 0.025,
     enemyPacks: 3,
     packSize: 2,
-    goalGuard: 2
+    goalGuard: 2,
+    portal: 1          // M2-03: номер портала → виды врагов
   };
 
   function idx(w, x, y) { return y * w + x; }
@@ -128,6 +129,66 @@
     return false;
   }
 
+  // ---- M2-03: бестиарий — виды врагов по номеру портала (детерминированно сидом) ----
+  var ENEMY_KIND_ORDER = ['ratnik', 'spider', 'imp', 'wolf', 'wraith', 'salamander'];
+
+  // Веса видов: на 1-м портале только ратники (обучение), далее виды открываются
+  // (2 — паук, 3 — бес, 4 — волк и призрак, 5 — саламандра); доля ратников падает.
+  function enemyKindWeights(portal) {
+    var n = Math.max(1, Math.floor(portal || 1));
+    var w = { ratnik: Math.max(30, 100 - 10 * (n - 1)) };
+    if (n >= 2) w.spider = 35 + 5 * Math.min(n - 2, 4);
+    if (n >= 3) w.imp = 30 + 4 * Math.min(n - 3, 4);
+    if (n >= 4) {
+      w.wolf = 30 + 4 * Math.min(n - 4, 4);
+      w.wraith = 25 + 4 * Math.min(n - 4, 4);
+    }
+    if (n >= 5) w.salamander = 25 + 4 * Math.min(n - 5, 4);
+    return w;
+  }
+
+  function pickEnemyKind(rng, weights, allowRatnik) {
+    var total = 0, i, k;
+    for (i = 0; i < ENEMY_KIND_ORDER.length; i++) {
+      k = ENEMY_KIND_ORDER[i];
+      if (!weights[k] || (!allowRatnik && k === 'ratnik')) continue;
+      total += weights[k];
+    }
+    if (total <= 0) return 'ratnik';
+    var r = rng.next() * total, acc = 0;
+    for (i = 0; i < ENEMY_KIND_ORDER.length; i++) {
+      k = ENEMY_KIND_ORDER[i];
+      if (!weights[k] || (!allowRatnik && k === 'ratnik')) continue;
+      acc += weights[k];
+      if (r < acc) return k;
+    }
+    return 'ratnik';
+  }
+
+  // Раздаёт виды по стаям: стая 0 — ратники (M0/M1-совместимость, enemies[0]), стая 1 —
+  // гарантированно новый вид (с портала 2), остальные — по весам портала (своя сид-соль).
+  function assignEnemyKinds(enemies, portal, baseU32) {
+    if (!enemies.length) return;
+    var n = Math.max(1, Math.floor(portal || 1));
+    if (n <= 1) { for (var i0 = 0; i0 < enemies.length; i0++) enemies[i0].kind = 'ratnik'; return; }
+    var weights = enemyKindWeights(n);
+    var rng = RNG.makeRng((baseU32 ^ 0x4b1d5a) >>> 0);
+    var groups = [], index = {};
+    for (var i = 0; i < enemies.length; i++) {
+      var e = enemies[i];
+      var key = (e.pack === undefined || e.pack === null) ? ('i' + i) : String(e.pack);
+      if (index[key] === undefined) { index[key] = groups.length; groups.push({ members: [] }); }
+      groups[index[key]].members.push(e);
+    }
+    for (var gi = 0; gi < groups.length; gi++) {
+      var kind;
+      if (gi === 0) kind = 'ratnik';
+      else if (gi === 1 && n >= 2) kind = pickEnemyKind(rng, weights, false);
+      else kind = pickEnemyKind(rng, weights, true);
+      for (var m = 0; m < groups[gi].members.length; m++) groups[gi].members[m].kind = kind;
+    }
+  }
+
   function generate(seed, opts) {
     var P = Object.assign({}, DEFAULTS, opts || {});
     var baseU32 = RNG.seedToU32(seed);
@@ -196,13 +257,13 @@
         var ex = anchor.x + ox, ey = anchor.y + oy;
         if (ex < 0 || ey < 0 || ex >= w || ey >= h) continue;
         if (t[idx(w, ex, ey)] !== FLOOR) continue;
-        enemies.push({ x: ex, y: ey });
+        enemies.push({ x: ex, y: ey, pack: p });
       }
     }
     for (var g = 0; g < P.goalGuard; g++) {
       var gx = goal.x + (g === 0 ? -1 : 1);
-      if (gx >= 0 && gx < w && t[idx(w, gx, goal.y)] === FLOOR) enemies.push({ x: gx, y: goal.y });
-      else if (t[idx(w, goal.x, goal.y - 1)] === FLOOR && g === 0) enemies.push({ x: goal.x, y: goal.y - 1 });
+      if (gx >= 0 && gx < w && t[idx(w, gx, goal.y)] === FLOOR) enemies.push({ x: gx, y: goal.y, pack: 'goal' });
+      else if (t[idx(w, goal.x, goal.y - 1)] === FLOOR && g === 0) enemies.push({ x: goal.x, y: goal.y - 1, pack: 'goal' });
     }
     // не спавним врагов на входе
     enemies = enemies.filter(function (e) { return dist[idx(w, e.x, e.y)] >= 4; });
@@ -223,9 +284,13 @@
       for (var ei = 0; ei < enemies.length; ei++)
         if (enemies[ei].x === gx2 && enemies[ei].y === gy2) { dup = true; break; }
       if (dup) continue;
-      enemies.push({ x: gx2, y: gy2 });
+      enemies.push({ x: gx2, y: gy2, pack: 'top' + gd });
       nearGoalCount++;
     }
+
+    // M2-03: виды врагов по стаям (детерминированно; portal=1 → все ратники)
+    assignEnemyKinds(enemies, P.portal, baseU32);
+    for (var ki = 0; ki < enemies.length; ki++) delete enemies[ki].pack;
 
     // Каменный страж (docs/02-content.md): элита у Ядра, всегда присутствует.
     // Ищем свободную проходимую клетку в окрестности Ядра (8-соседи, затем радиус 2).
@@ -245,7 +310,7 @@
       torches: torches,
       decor: decor,
       enemySpawns: enemies,
-      params: { enemyPacks: P.enemyPacks, packSize: P.packSize, goalGuard: P.goalGuard },
+      params: { enemyPacks: P.enemyPacks, packSize: P.packSize, goalGuard: P.goalGuard, portal: P.portal },
       floorCells: floorCells
     };
   }
@@ -419,6 +484,7 @@
     isWalkable: isWalkable,
     bfsPath: bfsPath,
     layoutSignature: layoutSignature,
-    DEFAULTS: DEFAULTS
+    DEFAULTS: DEFAULTS,
+    enemyKindWeights: enemyKindWeights
   };
 })(typeof globalThis !== 'undefined' ? globalThis : this);

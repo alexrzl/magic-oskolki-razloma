@@ -307,6 +307,24 @@ function rowArena(seed, opts, offset) {
   place(n.sim, n.pos.x, n.pos.y);
   check('Цепь молний без цели: каст запрещён, Мана не списана', n.sim.useAbility(2) === false && n.sim.player.resource === 100);
 
+  // Регрессия (репорт игрока): цепь молний должна бить Ядро, когда свита мертва
+  (function () {
+    var sCore = Sim.createRun('m202-mage-chain-core', { classId: 'mage' });
+    for (var ce = 0; ce < sCore.enemies.length; ce++) { sCore.enemies[ce].state = 'dead'; sCore.enemies[ce].hp = 0; }
+    var ccore = sCore.core, cspot = null;
+    var cdirs = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+    for (var ck = 0; ck < 4 && !cspot; ck++) {
+      var ccx = ccore.x + cdirs[ck][0], ccy = ccore.y + cdirs[ck][1];
+      if (Magic.ProcGen.isWalkable(sCore.map, ccx, ccy)) cspot = { x: ccx, y: ccy };
+    }
+    place(sCore, cspot.x, cspot.y); sCore.player.hp = 1e9;
+    var ccast = sCore.useAbility(2);
+    step(sCore, 0.3);
+    check('Цепь молний бьёт Ядро (регрессия: раньше искала только врагов): каст, 20 урона (200→180)',
+      ccast === true && ccore.hp === 180 && sCore.events.some(function (ev) { return ev.type === 'chainLightning'; }),
+      'hp=' + ccore.hp);
+  })();
+
   // Мана: реген и кап
   var r = rowArena('m202-mage-regen', { classId: 'mage' }, 1);
   place(r.sim, r.pos.x, r.pos.y);

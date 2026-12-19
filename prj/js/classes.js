@@ -28,7 +28,7 @@
       ]
     },
     mage: {
-      id: 'mage', name: 'Маг стихий', role: 'Дальний бой', accent: 'ice',
+      id: 'mage', name: 'Маг стихий', role: 'Дальний бой', accent: 'ice', powerKey: true,
       hp: 75, damage: 20, hpPerLevel: 7, damagePerLevel: 2,
       resource: { id: 'mana', name: 'Мана', max: 100, start: 100, regen: 6 },
       desc: ['Дальний бой · Мана восстанавливается со временем', 'Огонь (снаряд) · лёд (замедление) · молния (цепь)'],
@@ -42,7 +42,7 @@
       ]
     },
     summoner: {
-      id: 'summoner', name: 'Призыватель', role: 'Стая', accent: 'acid',
+      id: 'summoner', name: 'Призыватель', role: 'Стая', accent: 'acid', powerKey: true,
       hp: 85, damage: 16, hpPerLevel: 8, damagePerLevel: 2,
       resource: { id: 'mana', name: 'Мана', max: 100, start: 100, regen: 5 },
       desc: ['Стая · Мана восстанавливается со временем', 'Призыв: призрачный волк и саламандра из бестиария'],
@@ -70,7 +70,7 @@
 
   // Опыт: всего 20·(уровень²−1) → до 2-го уровня 60, до 3-го 160, до 4-го 300.
   // За убийство и за печать портала; уровень и опыт — часть профиля героя (переживают смерть/новый забег).
-  var XP = { ratnik: 6, guardian: 20, seal: 15 };
+  var XP = { ratnik: 6, guardian: 20, spider: 8, imp: 10, wolf: 8, wraith: 12, salamander: 10, seal: 15 };
 
   function isClass(id) { return CLASS_IDS.indexOf(id) >= 0; }
   function get(id) { return isClass(id) ? CLASSES[id] : null; }
