@@ -207,10 +207,10 @@
       scene.inputMove(dx, dy);
       mousePath.shift();
     }
-    // Запрос владельца 2026-12-19: Маг и Призыватель применяют основную силу (слот 1)
-    // правой кнопкой мыши или клавишей Z / Я (раскладка и регистр не важны; code KeyZ —
-    // физическая клавиша Z, key.toLowerCase() — 'z'/'я' для любой раскладки/регистра).
-    function powerClass(classId) { var c = Magic.Classes.get(classId); return !!(c && c.powerKey); }
+    // Запрос владельца 2026-12-19 (расширено на Воина): ПКМ или Z / Я применяют ЗАПОМНЕННУЮ
+    // способность (run.selectedAbility, по умолчанию слот 1) — для ВСЕХ классов. Раскладка
+    // и регистр не важны (code KeyZ — физическая Z; key.toLowerCase() — 'z'/'я'); 1–3 и клик
+    // по слоту HUD только выбирают/запоминают способность, без немедленного каста.
     function keyIsPower(ev) {
       if (ev.code === 'KeyZ') return true;
       var k = typeof ev.key === 'string' ? ev.key.toLowerCase() : '';
@@ -249,13 +249,12 @@
       if (ev.code === 'Digit1' || ev.code === 'Digit2' || ev.code === 'Digit3') {
         var slotPick = Number(ev.code.slice(-1)) - 1;
         run.selectedAbility = slotPick;              // запомнить выбранную способность для ПКМ/Z
-        // Запрос владельца: у Мага/Призывателя переключение только запоминает способность,
-        // без немедленного каста (каст — ПКМ / Z / Я). У Воина 1–3 по-прежнему кастуют сразу.
-        if (!scene.hub && !powerClass(scene.player.classId)) scene.useAbility(slotPick);
+        // Переключение только запоминает способность (без каста) — для всех классов.
+        // Каст — ПКМ / Z / Я; Space — слот 1 (inputAttack).
         ev.preventDefault();
       }
       if (keyIsPower(ev)) {
-        if (!ev.repeat && !scene.hub && powerClass(scene.player.classId)) scene.useAbility(run.selectedAbility || 0);
+        if (!ev.repeat && !scene.hub) scene.useAbility(run.selectedAbility || 0);
         ev.preventDefault();
       }
       if (ev.code === 'Equal' || ev.code === 'Minus') {
@@ -266,12 +265,12 @@
     var mouse = { x: 0, y: 0 };
     canvas.addEventListener('mousemove', function (ev) { mouse.x = ev.clientX; mouse.y = ev.clientY; });
     canvas.addEventListener('mousedown', function (ev) {
-      // ПКМ: Маг/Призыватель применяют ЗАПОМНЕННУЮ способность (по умолчанию слот 1), разворачиваясь к курсору.
+      // ПКМ: любой класс применяет ЗАПОМНЕННУЮ способность (по умолчанию слот 1), разворачиваясь к курсору.
       if (ev.button === 2) {
         if (ui.mode !== 'game' || ui.paused) return;
         if (!run || run.state !== 'level' || !run.level) return;
         var rscene = run.level;
-        if (rscene.state !== 'playing' || !powerClass(rscene.player.classId)) return;
+        if (rscene.state !== 'playing') return;
         var rt = render.pickTile(ev.clientX, ev.clientY);
         var rp = rscene.player;
         if (rt.x !== rp.x || rt.y !== rp.y) {
@@ -308,12 +307,11 @@
         return;
       }
       var scene = run.scene;
-      // M2-02 + запоминание способности: клик по слоту HUD выбирает его (и кастует в бою)
+      // M2-02 + запоминание способности: клик по слоту HUD только выбирает его (каст — ПКМ/Z/Я)
       if (scene) {
         for (var ai = 0; ai < 3; ai++) {
           if (inRect(ev.clientX, ev.clientY, render.abilityRect(ai))) {
             run.selectedAbility = ai;
-            if (!scene.hub && !powerClass(scene.player.classId)) scene.useAbility(ai);
             return;
           }
         }
@@ -690,7 +688,7 @@
         ctx.font = '12px "Inter",system-ui,sans-serif';
         ctx.textAlign = 'center';
         ctx.fillStyle = P.ui.textDim;
-        ctx.fillText('WASD — шаг · ЛКМ — идти/удар · E — портал · Space — атака · 1–3 — способности · ПКМ/Z — выбранная · Esc — пауза', W() / 2, 20);
+        ctx.fillText('WASD — шаг · ЛКМ — идти/удар · E — портал · Space — атака · 1–3 — выбрать · ПКМ/Z — применить · Esc — пауза', W() / 2, 20);
       }
       global.requestAnimationFrame(hintLoop);
     })();
