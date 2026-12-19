@@ -793,6 +793,29 @@
         ? ' · запечатано ' + ui.sealed + ' · бесконечный режим'
         : ' · запечатано ' + (ui.sealed || 0) + '/' + sealTotal;
       ctx.fillText(scene + sealTxt + ' · ' + Math.round(ui.fps) + ' fps', 12, 20);
+      // M2-01: золото и экипировка (HUD справа сверху; цвета редкости — P.rarity)
+      if (ui.equipment) {
+        ctx.textAlign = 'right';
+        ctx.font = '12px "Inter","IBM Plex Sans",system-ui,sans-serif';
+        ctx.fillStyle = P.gold.base;
+        ctx.fillText('Золото: ' + (ui.gold || 0), W - 12, 20);
+        var L = Magic.Loot;
+        if (L) {
+          var slotLabels = { weapon: 'Оружие', armor: 'Доспех', amulet: 'Амулет' };
+          for (var hi = 0; hi < L.SLOTS.length; hi++) {
+            var hslot = L.SLOTS[hi];
+            var hit = ui.equipment[hslot];
+            if (hit && L.RARITY[hit.rarity]) {
+              ctx.fillStyle = P.rarity[L.RARITY[hit.rarity].color] || P.ui.text;
+              var stat = L.SLOT_STAT[hslot];
+              ctx.fillText(slotLabels[hslot] + ': ' + hit.name + ' +' + hit.value + (stat === 'crit' ? '%' : '') + ' ' + L.STAT_LABEL[stat], W - 12, 36 + hi * 15);
+            } else {
+              ctx.fillStyle = P.ui.textDim;
+              ctx.fillText(slotLabels[hslot] + ': —', W - 12, 36 + hi * 15);
+            }
+          }
+        }
+      }
       // подсказка взаимодействия
       if (ui.hint) {
         ctx.textAlign = 'center';

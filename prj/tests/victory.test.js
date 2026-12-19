@@ -6,6 +6,7 @@
 require('../js/rng.js');
 require('../js/procgen.js');
 require('../js/sim.js');
+require('../js/loot.js');
 require('../js/run.js');
 require('../js/save.js');
 var Magic = globalThis.Magic;
@@ -311,8 +312,8 @@ function count(run, type) {
   Save.attach(run, storage);
   playToVictory(run);
   var loaded = Save.load(storage);
-  check('после победы автосейв v3: state=victory, recordBeaten, number, kills, records.best',
-    loaded.status === 'ok' && loaded.save.schema === 3 && loaded.save.run.state === 'victory' &&
+  check('после победы автосейв v4: state=victory, recordBeaten, number, kills, records.best',
+    loaded.status === 'ok' && loaded.save.schema === 4 && loaded.save.run.state === 'victory' &&
     loaded.save.run.recordBeaten === true && loaded.save.run.number === 1 && loaded.save.run.kills === run.kills &&
     loaded.save.records.best.portals === 5 && loaded.save.records.best.timeSec === run.records.best.timeSec &&
     loaded.save.records.runs === 1,

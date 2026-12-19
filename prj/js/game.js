@@ -33,7 +33,8 @@
     var lastScene = null;
     function startRun() {
       var rec = (run && run.records) ? run.records : Magic.Save.emptyRecords();
-      run = Magic.Run.create(newSeed(), { records: rec });
+      var heroPrev = (run && run.hero) ? run.hero : null;   // M2-01: золото/экипировка переносятся
+      run = Magic.Run.create(newSeed(), { records: rec, hero: heroPrev });
       Magic.Save.attach(run, storage);       // автосейв в контрольных точках run.js
       lastScene = run.scene;
       ui.paused = false;
@@ -41,6 +42,7 @@
       ui.victoryShownAt = null;
       ui.overlay = null;
       ui.mode = 'game';
+      ui.lastLootShown = null;
       mousePath = null;
       Magic.Save.write(storage, run);        // новый забег сразу фиксируется (best-effort)
     }
@@ -461,6 +463,13 @@
       else if (inGame && run.state === 'victory' && run.scene) run.scene.step(dt);   // живой фон хаба за экраном победы
       ui.portal = run.portal;
       ui.sealed = run.sealed;
+      ui.gold = run.hero ? run.hero.gold : 0;                // M2-01: HUD золота/экипировки
+      ui.equipment = run.hero ? run.hero.equipment : null;
+      if (run.lastLoot && run.lastLoot !== ui.lastLootShown) {
+        ui.lastLootShown = run.lastLoot;
+        var lt = run.lastLoot;
+        note('Добыча: надето ' + lt.equipped.length + ' · продано ' + lt.salvaged.length + ' · +' + lt.gold + ' золота', 5);
+      }
       ui.hint = null;
       if (inGame && !ui.paused && run.state === 'hub' && run.atHubPortal()) ui.hint = 'E — войти в портал №' + run.portal;
       if (inGame && !ui.paused && run.state === 'level' && run.level && run.level.state === 'playing' && run.atLevelEntry()) ui.hint = 'E — вернуться через обратный портал';

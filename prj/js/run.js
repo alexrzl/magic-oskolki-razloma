@@ -23,6 +23,21 @@
 
   function freshRecords() { return { best: null, runs: 0 }; }
 
+  function freshHero() {
+    return { classId: 'warrior', level: 1, gold: 0, equipment: { weapon: null, armor: null, amulet: null } };
+  }
+
+  function normalizeHero(h) {
+    var out = (h && typeof h === 'object') ? JSON.parse(JSON.stringify(h)) : freshHero();
+    if (typeof out.classId !== 'string' || !out.classId) out.classId = 'warrior';
+    if (!isInt(out.level) || out.level < 1) out.level = 1;
+    if (!isInt(out.gold) || out.gold < 0) out.gold = 0;
+    if (!out.equipment || typeof out.equipment !== 'object') out.equipment = { weapon: null, armor: null, amulet: null };
+    var slots = ['weapon', 'armor', 'amulet'];
+    for (var i = 0; i < slots.length; i++) if (!(slots[i] in out.equipment)) out.equipment[slots[i]] = null;
+    return out;
+  }
+
   function isInt(v) { return typeof v === 'number' && isFinite(v) && Math.floor(v) === v; }
 
   function create(runSeed, opts) {
@@ -38,6 +53,10 @@
     var number = (isInt(opts.number) && opts.number >= 1) ? opts.number : records.runs + 1;
     if (records.runs < number) records.runs = number;
 
+    // --- профиль героя (M2-01): золото и экипировка переносятся между забегами ---
+    var hero = normalizeHero(opts.hero);
+    if (opts.hero && isInt(opts.hero.level) && opts.hero.level >= 1) hero.level = opts.hero.level;
+
     var run = {
       version: RUN.version,
       seed: String(runSeed),
@@ -51,6 +70,8 @@
       infinite: false,     // флаг бесконечного режима (порталы №6+ без победы)
       recordBeaten: false, // текущий забег побил рекорд (золотая пометка на экране победы)
       records: records,    // прогресс рекордов: { best: {portals,timeSec,kills}|null, runs }
+      hero: hero,          // M2-01: { classId, level, gold, equipment }
+      lastLoot: null,      // M2-01: результат последнего запечатывания (для UI/тестов)
       events: [],
       time: 0,
       scene: null,         // активная сцена (хаб или уровень) — объект совместимый с sim
@@ -76,7 +97,13 @@
 
     function buildHub() {
       var map = Magic.ProcGen.generateHub(run.seed + ':hub');
-      return Magic.Sim.createRun(map.seed, { map: map, noCore: true, hub: true, hp: run.playerHp });
+      return Magic.Sim.createRun(map.seed, { map: map, noCore: true, hub: true, hp: run.playerHp, mods: heroMods() });
+    }
+
+    // Бонусы надетой экипировки (урон/броня/крит) → в sim.
+    function heroMods() {
+      if (Magic.Loot && Magic.Loot.equipmentStats) return Magic.Loot.equipmentStats(run.hero.equipment);
+      return { damage: 0, armor: 0, crit: 0 };
     }
 
     run.hub = buildHub();
@@ -101,6 +128,7 @@
       var d = difficulty(run.portal);
       run.level = Magic.Sim.createRun(seed, {
         hp: run.playerHp,
+        mods: heroMods(),
         procgenOpts: { enemyPacks: d.enemyPacks },
         enemyHpMul: d.enemyHpMul
       });
@@ -160,6 +188,14 @@
       run.log('portalSealed', { portal: run.portal, sealed: run.sealed });
       heal();
       run.level = null;
+      // M2-01: добыча при запечатывании — лучший предмет в слот надевается, лишнее → золото
+      if (Magic.Loot && Magic.Loot.applySealLoot) {
+        var visitIdx = Math.max(0, (run.visits[run.portal] || 1) - 1);
+        var lootSeed = levelSeed(run.seed, run.portal, visitIdx) + ':loot';
+        var loot = Magic.Loot.applySealLoot(run.hero, lootSeed, run.portal);
+        run.lastLoot = loot;
+        run.log('loot', { portal: run.portal, gold: loot.gold, equipped: loot.equipped.length, salvaged: loot.salvaged.length });
+      }
       considerRecord();
       if (!run.infinite && run.sealed >= RUN.totalPortals) {
         run.state = 'victory';
