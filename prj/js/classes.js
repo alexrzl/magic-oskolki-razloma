@@ -59,10 +59,12 @@
 
   // Призываемые существа (бестиарий, docs/02-content.md). Урон = damageMul × урон героя.
   var PETS = {
+    // aggroRadius — весь уровень (9999): стая сама ищет врагов, а не ждёт их в 9 тайлах
+    // (фикс 2026-12-19: призванные волки стояли у входа, т.к. враги были дальше 9 тайлов).
     wolf: { kind: 'wolf', name: 'Призрачный волк', hp: 40, speed: 2.4,
-            damageMul: 0.4, attackCd: 0.6, ttl: 25, aggroRadius: 9 },
+            damageMul: 0.4, attackCd: 0.6, ttl: 25, aggroRadius: 9999 },
     salamander: { kind: 'salamander', name: 'Саламандра', hp: 45, speed: 1.8,
-                  damageMul: 0.65, attackCd: 1.0, ttl: 25, aggroRadius: 9 }
+                  damageMul: 0.65, attackCd: 1.0, ttl: 25, aggroRadius: 9999 }
   };
   var MAX_PETS = 3;
 

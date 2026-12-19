@@ -407,6 +407,24 @@ function rowArena(seed, opts, offset) {
   check('питомцы атакуют Ядро (hp Ядра < 200, событие petHit по Ядру)',
     core.hp < 200 && simC.events.some(function (ev) { return ev.type === 'petHit' && ev.targetId === core.id; }),
     'coreHp=' + core.hp + ' pets=' + simC.pets.length);
+
+  // Регрессия (репорт игрока): враги далеко (дальше 9 тайлов) — волк всё равно идёт в бой,
+  // а не стоит рядом с героем. Реальный уровень: игрок на входе, враги на другом конце карты.
+  var hunt = Sim.createRun('m202-pet-hunt', { classId: 'summoner' });
+  var huntDist = Math.min.apply(null, hunt.enemies.map(function (en) { return Math.abs(en.x - hunt.player.x) + Math.abs(en.y - hunt.player.y); }));
+  hunt.useAbility(0);
+  for (var h0 = 0; h0 < 20; h0++) hunt.step(DT);
+  var huntWolf = hunt.pets[0];
+  var huntStart = { x: huntWolf.x, y: huntWolf.y };
+  var huntMoved = false, huntGuard = 0;
+  while (huntGuard++ < 1500 && hunt.pets.length && !hunt.events.some(function (ev) { return ev.type === 'petHit'; })) {
+    hunt.step(DT);
+    if (huntWolf.x !== huntStart.x || huntWolf.y !== huntStart.y) huntMoved = true;
+  }
+  var huntHit = hunt.events.filter(function (ev) { return ev.type === 'petHit'; })[0];
+  check('регрессия: враги дальше 9 тайлов (реальный уровень, dist=' + huntDist + ') — волк сам идёт к врагу и бьёт (petHit)',
+    huntDist > 9 && huntMoved && !!huntHit && huntHit.kind === 'wolf',
+    'dist=' + huntDist + ' moved=' + huntMoved + ' hit=' + (huntHit ? '@' + huntHit.t.toFixed(1) : 'нет') + ' t=' + hunt.time.toFixed(1));
 })();
 
 // ============ 7. Опыт в Sim и Run: убийства, запечатывание, смерть, уровень ============
