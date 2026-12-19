@@ -24,13 +24,17 @@
   function freshRecords() { return { best: null, runs: 0 }; }
 
   function freshHero() {
-    return { classId: 'warrior', level: 1, gold: 0, equipment: { weapon: null, armor: null, amulet: null } };
+    return { classId: 'warrior', level: 1, xp: 0, gold: 0, equipment: { weapon: null, armor: null, amulet: null } };
   }
 
   function normalizeHero(h) {
     var out = (h && typeof h === 'object') ? JSON.parse(JSON.stringify(h)) : freshHero();
-    if (typeof out.classId !== 'string' || !out.classId) out.classId = 'warrior';
-    if (!isInt(out.level) || out.level < 1) out.level = 1;
+    if (!Magic.Classes.isClass(out.classId)) out.classId = 'warrior';
+    // M2-02: опыт — источник уровня. Старый профиль без xp получает опыт своего уровня.
+    if (!isInt(out.xp) || out.xp < 0) {
+      out.xp = (isInt(out.level) && out.level > 1) ? Magic.Classes.xpForLevel(out.level) : 0;
+    }
+    out.level = Magic.Classes.levelFromXp(out.xp);
     if (!isInt(out.gold) || out.gold < 0) out.gold = 0;
     if (!out.equipment || typeof out.equipment !== 'object') out.equipment = { weapon: null, armor: null, amulet: null };
     var slots = ['weapon', 'armor', 'amulet'];
@@ -42,8 +46,6 @@
 
   function create(runSeed, opts) {
     opts = opts || {};
-    var maxHp = Magic.Sim.BALANCE.player.hp;
-    var startHp = (typeof opts.hp === 'number') ? opts.hp : maxHp;
 
     // --- прогресс рекордов: переносится между забегами; счётчик забегов даёт «забег №K» ---
     var records = opts.records ? JSON.parse(JSON.stringify(opts.records)) : freshRecords();
@@ -54,8 +56,12 @@
     if (records.runs < number) records.runs = number;
 
     // --- профиль героя (M2-01): золото и экипировка переносятся между забегами ---
+    // --- M2-02: classId, level, xp; выбор класса при новой игре переопределяет classId ---
     var hero = normalizeHero(opts.hero);
-    if (opts.hero && isInt(opts.hero.level) && opts.hero.level >= 1) hero.level = opts.hero.level;
+    if (typeof opts.classId === 'string' && Magic.Classes.isClass(opts.classId)) hero.classId = opts.classId;
+    function heroMaxHp() { return Magic.Classes.maxHp(hero.classId, hero.level); }
+    var maxHp = heroMaxHp();
+    var startHp = (typeof opts.hp === 'number') ? opts.hp : maxHp;
 
     var run = {
       version: RUN.version,
@@ -70,7 +76,7 @@
       infinite: false,     // флаг бесконечного режима (порталы №6+ без победы)
       recordBeaten: false, // текущий забег побил рекорд (золотая пометка на экране победы)
       records: records,    // прогресс рекордов: { best: {portals,timeSec,kills}|null, runs }
-      hero: hero,          // M2-01: { classId, level, gold, equipment }
+      hero: hero,          // M2-01/M2-02: { classId, level, xp, gold, equipment }
       lastLoot: null,      // M2-01: результат последнего запечатывания (для UI/тестов)
       events: [],
       time: 0,
@@ -97,7 +103,8 @@
 
     function buildHub() {
       var map = Magic.ProcGen.generateHub(run.seed + ':hub');
-      return Magic.Sim.createRun(map.seed, { map: map, noCore: true, hub: true, hp: run.playerHp, mods: heroMods() });
+      return Magic.Sim.createRun(map.seed, { map: map, noCore: true, hub: true, hp: run.playerHp, mods: heroMods(),
+        classId: hero.classId, level: hero.level, xp: hero.xp });
     }
 
     // Бонусы надетой экипировки (урон/броня/крит) → в sim.
@@ -129,6 +136,9 @@
       run.level = Magic.Sim.createRun(seed, {
         hp: run.playerHp,
         mods: heroMods(),
+        classId: hero.classId,
+        level: hero.level,
+        xp: hero.xp,
         procgenOpts: { enemyPacks: d.enemyPacks },
         enemyHpMul: d.enemyHpMul
       });
@@ -140,7 +150,8 @@
 
     function heal() {
       var before = run.playerHp;
-      run.playerHp = Math.min(maxHp, run.playerHp + Math.round(maxHp * RUN.healFraction));
+      var mh = heroMaxHp();
+      run.playerHp = Math.min(mh, run.playerHp + Math.round(mh * RUN.healFraction));
       run.log('hubHeal', { from: before, to: run.playerHp });
     }
 
@@ -148,6 +159,24 @@
       if (run.level && run.level.stats && typeof run.level.stats.kills === 'number') {
         run.kills += run.level.stats.kills;
       }
+    }
+
+    // M2-02: опыт из уровня → профилю героя; уровень растёт, maxHp/урон — со следующего создания сцены.
+    // Прибавка к maxHp сразу добавляется к текущему HP (частичное лечение не откатывает уровень).
+    function grantXp(amount) {
+      if (!amount || amount <= 0) return 0;
+      var beforeMax = heroMaxHp();
+      var res = Magic.Classes.addXp(hero, amount);
+      var afterMax = heroMaxHp();
+      if (afterMax > beforeMax) run.playerHp = Math.min(afterMax, run.playerHp + (afterMax - beforeMax));
+      if (res.gained > 0) run.log('levelUp', { level: res.level, from: res.level - res.gained });
+      return res.gained;
+    }
+    function addLevelXp() {
+      if (!run.level || !run.level.stats) return;
+      var xp = run.level.stats.xp || 0;
+      run.level.stats.xp = 0;
+      if (xp > 0) grantXp(xp);
     }
 
     // Рекорд лучшего забега: больше запечатанных порталов; при равенстве — меньше время;
@@ -172,6 +201,7 @@
       if (run.level.state === 'sealing' || run.level.state === 'sealed') return false;
       run.playerHp = Math.max(0, run.level.player.hp);
       addLevelKills();
+      addLevelXp();
       run.log('reverseExit', { portal: run.portal });
       heal();
       run.level = null;
@@ -184,6 +214,8 @@
     function finishSeal() {
       run.playerHp = Math.max(0, run.level.player.hp);
       addLevelKills();
+      addLevelXp();
+      if (Magic.Classes && Magic.Classes.XP) grantXp(Magic.Classes.XP.seal);
       run.sealed++;
       run.log('portalSealed', { portal: run.portal, sealed: run.sealed });
       heal();
@@ -227,6 +259,7 @@
         else if (run.level.state === 'dead') {
           // правила смерти GDD: возврат к порталу №1, прогресс порталов сброшен
           addLevelKills();
+          addLevelXp();
           run.state = 'dead';
           run.log('runDied', { portal: run.portal });
           notifySave();     // автосохранение: гибель (факт смерти не откатывается после перезагрузки)
@@ -239,7 +272,7 @@
       run.portal = 1;
       run.sealed = 0;
       run.visits = {};
-      run.playerHp = maxHp;
+      run.playerHp = heroMaxHp();
       run.level = null;
       run.hub = buildHub();
       run.scene = run.hub;

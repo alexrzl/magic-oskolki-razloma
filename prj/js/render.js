@@ -136,6 +136,80 @@
       }
     }
 
+    // ---- M2-02: визуальные эффекты способностей (палитра: янтарь/лёд/кислота) ----
+    function fxProg(f) { return Math.max(0, Math.min(1, (f.age || 0) / f.ttl)); }
+    function drawFxGround(sim) {
+      var fx = sim.fx || [];
+      for (var i = 0; i < fx.length; i++) {
+        var f = fx[i], p = fxProg(f);
+        if (f.kind === 'whirlwind') {
+          var pr = project(f.x, f.y);
+          var rx = (TW / 2) * f.radius * (0.5 + 0.5 * p), ry = (TH / 2) * f.radius * (0.5 + 0.5 * p);
+          ctx.save(); ctx.globalAlpha = 0.85 * (1 - p); ctx.strokeStyle = P.amber.flame; ctx.lineWidth = 3;
+          ctx.beginPath(); ctx.ellipse(pr.sx, pr.sy, rx, ry, 0, 0, Math.PI * 2); ctx.stroke();
+          ctx.globalAlpha = 0.35 * (1 - p); ctx.fillStyle = P.amber.mid;
+          ctx.beginPath(); ctx.ellipse(pr.sx, pr.sy, rx, ry, 0, 0, Math.PI * 2); ctx.fill();
+          ctx.restore();
+        } else if (f.kind === 'dash') {
+          var a = project(f.fromX, f.fromY), b = project(f.toX, f.toY);
+          ctx.save(); ctx.globalAlpha = 0.6 * (1 - p); ctx.strokeStyle = P.amber.core; ctx.lineWidth = 5;
+          ctx.beginPath(); ctx.moveTo(a.sx, a.sy - 14); ctx.lineTo(b.sx, b.sy - 14); ctx.stroke(); ctx.restore();
+        } else if (f.kind === 'summon') {
+          var sp = project(f.x, f.y);
+          ctx.save(); ctx.globalAlpha = 0.9 * (1 - p); ctx.strokeStyle = P.acid.light; ctx.lineWidth = 2;
+          var rr = 10 + 20 * p;
+          ctx.beginPath(); ctx.ellipse(sp.sx, sp.sy, rr, rr * 0.5, 0, 0, Math.PI * 2); ctx.stroke(); ctx.restore();
+        }
+      }
+    }
+    function drawProjectiles(sim) {
+      var list = sim.projectiles || [];
+      for (var i = 0; i < list.length; i++) {
+        var prj = list[i];
+        var pr = project(prj.x, prj.y);
+        var col = prj.kind === 'frost' ? P.ice.light : P.amber.core;
+        ctx.save();
+        ctx.globalAlpha = 0.95;
+        ctx.fillStyle = col;
+        ctx.beginPath(); ctx.arc(pr.sx, pr.sy - 16, 4.5, 0, Math.PI * 2); ctx.fill();
+        ctx.globalAlpha = 0.45;
+        ctx.strokeStyle = prj.kind === 'frost' ? P.ice.base : P.amber.flame;
+        ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.moveTo(pr.sx - prj.dx * 22, pr.sy - 16 - prj.dy * 11);
+        ctx.lineTo(pr.sx, pr.sy - 16); ctx.stroke();
+        ctx.restore();
+      }
+    }
+    function drawFxOver(sim) {
+      var fx = sim.fx || [];
+      for (var i = 0; i < fx.length; i++) {
+        var f = fx[i], p = fxProg(f);
+        if (f.kind === 'lightning') {
+          ctx.save();
+          ctx.globalAlpha = 0.9 * (1 - p);
+          ctx.strokeStyle = P.amber.core; ctx.lineWidth = 2.5;
+          ctx.beginPath();
+          for (var k = 0; k < f.points.length; k++) {
+            var pt = project(f.points[k].x, f.points[k].y);
+            if (k === 0) ctx.moveTo(pt.sx, pt.sy - 20); else ctx.lineTo(pt.sx, pt.sy - 20);
+          }
+          ctx.stroke();
+          ctx.globalAlpha = 0.5 * (1 - p);
+          ctx.strokeStyle = P.ice.light; ctx.lineWidth = 1;
+          ctx.stroke();
+          ctx.restore();
+        } else if (f.kind === 'impact') {
+          var ip = project(f.x, f.y);
+          ctx.save();
+          ctx.globalAlpha = 0.8 * (1 - p);
+          ctx.strokeStyle = f.element === 'frost' ? P.ice.light : P.amber.flame;
+          ctx.lineWidth = 2;
+          ctx.beginPath(); ctx.arc(ip.sx, ip.sy - 14, 4 + 14 * p, 0, Math.PI * 2); ctx.stroke();
+          ctx.restore();
+        }
+      }
+    }
+
     // ---- слой 4: стены / декор / сущности, сортировка y+x ----
     function drawBlocks(sim, ui) {
       var m = sim.map;
@@ -182,6 +256,13 @@
         var ep = Magic.Sim.lerpPos(e);
         items.push({ depth: ep.x + ep.y + 0.5, kind: 'enemy', obj: e, pr: project(ep.x, ep.y) });
       }
+      // M2-02: питомцы (стая Призывателя)
+      if (sim.pets) for (var pi = 0; pi < sim.pets.length; pi++) {
+        var pet = sim.pets[pi];
+        if (pet.state === 'dead') continue;
+        var petp = Magic.Sim.lerpPos(pet);
+        items.push({ depth: petp.x + petp.y + 0.45, kind: 'pet', obj: pet, pr: project(petp.x, petp.y) });
+      }
       var p = sim.player;
       if (p.state !== 'dead') {
         var pp = Magic.Sim.lerpPos(p);
@@ -198,6 +279,7 @@
         else if (it.kind === 'entry') drawEntry(it.pr, sim.time);
         else if (it.kind === 'enemy' && it.obj.kind === 'guardian') drawGuardian(it.obj, it.pr, sim.time);
         else if (it.kind === 'enemy') drawRatnik(it.obj, it.pr, sim.time);
+        else if (it.kind === 'pet') drawPet(it.obj, it.pr, sim.time);
         else if (it.kind === 'hero') drawHero(it.obj, it.pr, sim.time);
       }
     }
@@ -415,6 +497,13 @@
         ctx.fill();
         ctx.globalAlpha = 1;
       }
+      // M2-02: замедление (лёд) — ледяное кольцо у ног
+      if ((e.slowT || 0) > 0) {
+        ctx.globalAlpha = 0.6;
+        ctx.strokeStyle = P.ice.light; ctx.lineWidth = 1.5;
+        ctx.beginPath(); ctx.ellipse(0, 0, 22, 9, 0, 0, Math.PI * 2); ctx.stroke();
+        ctx.globalAlpha = 1;
+      }
       ctx.restore();
     }
 
@@ -449,6 +538,11 @@
     // ---- герой: процедурный плейсхолдер по specs/hero-warrior.md ----
     function drawHero(p, pr, t) {
       var H = P.hero;
+      // M2-02: акцент плаща по классу (Воин — канон; Маг — лёд; Призыватель — кислота)
+      var pcls = (p.classId && Magic.Classes) ? Magic.Classes.get(p.classId) : null;
+      var cloakCol = H.cloak, cloakDarkCol = H.cloakDark;
+      if (pcls && pcls.id === 'mage') { cloakCol = P.ice.base; cloakDarkCol = P.ice.deep; }
+      else if (pcls && pcls.id === 'summoner') { cloakCol = P.acid.base; cloakDarkCol = P.acid.deep; }
       ctx.save();
       ctx.translate(pr.sx, pr.sy);
       var flip = (p.dir[0] === -1 || p.dir[1] === 1) ? -1 : 1;
@@ -473,10 +567,10 @@
       ctx.fillRect(-7 + legA * 0.4, -14, 6, 14);
       ctx.fillRect(1 - legA * 0.4, -14, 6, 14);
       // плащ
-      ctx.fillStyle = H.cloakDark;
+      ctx.fillStyle = cloakDarkCol;
       poly([[-10, -40], [10, -40], [13, -12], [-13, -12]]);
       ctx.fill();
-      ctx.fillStyle = H.cloak;
+      ctx.fillStyle = cloakCol;
       poly([[-9, -40], [9, -40], [11, -14], [-11, -14]]);
       ctx.fill();
       // торс
@@ -623,7 +717,70 @@
         ctx.fill();
         ctx.globalAlpha = 1;
       }
+      // M2-02: замедление (лёд) — ледяное кольцо у ног
+      if ((e.slowT || 0) > 0) {
+        ctx.globalAlpha = 0.6;
+        ctx.strokeStyle = P.ice.light; ctx.lineWidth = 1.5;
+        ctx.beginPath(); ctx.ellipse(0, 0, 16, 7, 0, 0, Math.PI * 2); ctx.stroke();
+        ctx.globalAlpha = 1;
+      }
       ctx.restore();
+    }
+
+    // ---- M2-02: питомцы Призывателя (процедурные плейсхолдеры, палитра acid/amber) ----
+    function drawPet(pet, pr, t) {
+      ctx.save();
+      ctx.translate(pr.sx, pr.sy);
+      var flip = (pet.dir && pet.dir[0] === -1) ? -1 : 1;
+      ctx.scale(flip, 1);
+      if (pet.kind === 'wolf') {
+        var wb = Math.sin(t * 3 + pet.id) * 0.8;
+        shadowOval(0, 0, 15, 6);
+        // хвост
+        ctx.strokeStyle = P.acid.light; ctx.lineWidth = 3;
+        ctx.beginPath(); ctx.moveTo(-15, -17 + wb); ctx.lineTo(-25, -23 + wb); ctx.stroke();
+        // туловище (призрачный волк)
+        ctx.fillStyle = P.acid.deep; poly([[-16, -17], [-6, -25], [9, -24], [16, -16], [8, -10], [-6, -9]]); ctx.fill();
+        ctx.fillStyle = P.acid.base; poly([[-10, -22], [4, -26], [11, -19], [3, -13], [-8, -14]]); ctx.fill();
+        // голова + ухо
+        ctx.fillStyle = P.acid.light; poly([[7, -24], [18, -25], [23, -18], [12, -16]]); ctx.fill();
+        poly([[10, -25], [12, -33], [16, -25]]); ctx.fill();
+        // ноги
+        ctx.strokeStyle = P.acid.base; ctx.lineWidth = 3;
+        ctx.beginPath(); ctx.moveTo(-7, -11); ctx.lineTo(-9, 0); ctx.moveTo(7, -11); ctx.lineTo(9, 0); ctx.stroke();
+        // глаз
+        ctx.fillStyle = P.amber.core; ctx.fillRect(15, -22, 2, 2);
+      } else {
+        // саламандра: низкое тело, огненный хвост
+        var sb = Math.sin(t * 2.4 + pet.id) * 0.7;
+        shadowOval(0, 0, 16, 6);
+        ctx.fillStyle = P.amber.mid; poly([[-14, -12], [-2, -20], [10, -18], [16, -10], [4, -6], [-10, -7]]); ctx.fill();
+        ctx.fillStyle = P.amber.flame; poly([[-6, -16], [6, -19], [12, -12], [2, -10]]); ctx.fill();
+        // голова
+        ctx.fillStyle = P.amber.core; circle(15, -17 + sb, 5);
+        ctx.fillStyle = P.umbra.void; ctx.fillRect(16, -18 + sb, 3, 2);
+        // хвост-пламя
+        ctx.strokeStyle = P.amber.flame; ctx.lineWidth = 3;
+        ctx.beginPath(); ctx.moveTo(-13, -11); ctx.lineTo(-23, -15 + sb); ctx.lineTo(-27, -8 + sb); ctx.stroke();
+        // лапки
+        ctx.fillStyle = P.amber.ember; ctx.fillRect(-6, -8, 3, 7); ctx.fillRect(6, -8, 3, 7);
+      }
+      if (pet.animT > 0) {
+        // короткий росчерк удара
+        ctx.globalAlpha = Math.min(1, pet.animT * 4);
+        ctx.strokeStyle = pet.kind === 'wolf' ? P.acid.light : P.amber.core;
+        ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.moveTo(14, -20); ctx.lineTo(26, -12); ctx.stroke();
+        ctx.globalAlpha = 1;
+      }
+      ctx.restore();
+      // полоска времени жизни питомца
+      var def = Magic.Classes.PETS[pet.kind];
+      if (def) {
+        var bw = 28, frac = Math.max(0, Math.min(1, pet.ttl / def.ttl));
+        ctx.fillStyle = P.ui.panel; ctx.fillRect(pr.sx - bw / 2, pr.sy - 44, bw, 3);
+        ctx.fillStyle = P.acid.base; ctx.fillRect(pr.sx - bw / 2, pr.sy - 44, bw * frac, 3);
+      }
     }
 
     function Sim0() { return Magic.Sim.BALANCE.ratnik; }
@@ -668,6 +825,18 @@
         var pr2 = project(lp.x, lp.y);
         var boost = (e.state === 'windup') ? 0.35 : 0.15;
         radial(pr2.sx + 4, pr2.sy - 35, 12, P.ice.light, boost);
+      }
+      // M2-02: свечение питомцев и снарядов
+      if (sim.pets) for (var pi = 0; pi < sim.pets.length; pi++) {
+        var pet = sim.pets[pi];
+        var petp = Magic.Sim.lerpPos(pet);
+        var ppr = project(petp.x, petp.y);
+        radial(ppr.sx, ppr.sy - 20, 20, pet.kind === 'wolf' ? P.acid.light : P.amber.flame, 0.2);
+      }
+      if (sim.projectiles) for (var qi = 0; qi < sim.projectiles.length; qi++) {
+        var prj = sim.projectiles[qi];
+        var qp = project(prj.x, prj.y);
+        radial(qp.sx, qp.sy - 12, 20, prj.kind === 'frost' ? P.ice.light : P.amber.flame, 0.55);
       }
       ctx.globalCompositeOperation = 'source-over';
     }
@@ -758,8 +927,11 @@
       ctx.drawImage(floorCanvas, -floorOffset.x, -floorOffset.y);
       // 3 телеграфы
       drawTelegraphs(sim, sim.time);
+      drawFxGround(sim);
       // 4 блоки/сущности
       drawBlocks(sim, ui);
+      drawProjectiles(sim);
+      drawFxOver(sim);
       // 5 свечение
       drawGlow(sim);
       ctx.restore();
@@ -779,6 +951,13 @@
       drawHud(sim, ui);
     }
 
+    // M2-02: геометрия слотов способностей (низ по центру); используется и в game.js для кликов
+    var AB_W = 150, AB_H = 46, AB_GAP = 8;
+    function abilityRect(i) {
+      var total = 3 * AB_W + 2 * AB_GAP;
+      return { x: (W - total) / 2 + i * (AB_W + AB_GAP), y: H - 62, w: AB_W, h: AB_H };
+    }
+
     // ---- HUD (docs/art/layout-m0.md) ----
     function drawHud(sim, ui) {
       ctx.textBaseline = 'alphabetic';
@@ -793,6 +972,16 @@
         ? ' · запечатано ' + ui.sealed + ' · бесконечный режим'
         : ' · запечатано ' + (ui.sealed || 0) + '/' + sealTotal;
       ctx.fillText(scene + sealTxt + ' · ' + Math.round(ui.fps) + ' fps', 12, 20);
+      // M2-02: класс · уровень · опыт (слева сверху, вторая строка)
+      var CLS = Magic.Classes ? Magic.Classes.get(sim.player.classId) : null;
+      if (CLS) {
+        var lvlNow = sim.player.level || 1;
+        var xpInto = Math.max(0, (sim.player.xp || 0) - Magic.Classes.xpForLevel(lvlNow));
+        ctx.textAlign = 'left';
+        ctx.font = '12px "Inter","IBM Plex Sans",system-ui,sans-serif';
+        ctx.fillStyle = P.ui.text;
+        ctx.fillText(CLS.name + ' · ур. ' + lvlNow + ' · опыт ' + xpInto + '/' + Magic.Classes.xpToNext(lvlNow), 12, 38);
+      }
       // M2-01: золото и экипировка (HUD справа сверху; цвета редкости — P.rarity)
       if (ui.equipment) {
         ctx.textAlign = 'right';
@@ -851,6 +1040,47 @@
       ctx.textAlign = 'center';
       ctx.fillStyle = P.ui.text;
       ctx.fillText(String(Math.max(0, Math.ceil(sim.player.hp))), cx, cy + 4);
+      // M2-02: полоса ресурса (Ярость/Мана) рядом с HP-сферой
+      if (CLS) {
+        var rbX = 84, rbY = H - 52, rbW = 170, rbH = 12;
+        var rFrac = sim.player.resourceMax > 0 ? Math.max(0, Math.min(1, sim.player.resource / sim.player.resourceMax)) : 0;
+        ctx.textAlign = 'left';
+        ctx.font = '12px "Inter","IBM Plex Sans",system-ui,sans-serif';
+        ctx.fillStyle = P.ui.text;
+        ctx.fillText(CLS.resource.name + ' ' + Math.floor(sim.player.resource) + '/' + sim.player.resourceMax, rbX, rbY - 4);
+        ctx.fillStyle = P.ui.panel; ctx.fillRect(rbX, rbY, rbW, rbH);
+        ctx.fillStyle = (CLS.resource.id === 'mana') ? P.ice.base : P.amber.mid;
+        ctx.fillRect(rbX, rbY, rbW * rFrac, rbH);
+        ctx.strokeStyle = P.ui.frame; ctx.lineWidth = 1; ctx.strokeRect(rbX, rbY, rbW, rbH);
+      }
+      // M2-02: слоты способностей 1–3 (кликабельные; клавиши 1–3)
+      if (CLS && sim.player.abilityCd) {
+        var accent = P[CLS.accent] || P.amber;
+        for (var ai = 0; ai < 3; ai++) {
+          var ab = CLS.abilities[ai];
+          var ar = abilityRect(ai);
+          var cd = sim.player.abilityCd[ai] || 0;
+          var afford = sim.player.resource >= ab.cost;
+          var active = cd <= 0 && afford && sim.player.state !== 'attack';
+          ctx.fillStyle = 'rgba(20,17,13,0.9)';
+          ctx.fillRect(ar.x, ar.y, ar.w, ar.h);
+          ctx.strokeStyle = active ? (accent.light || accent.base || accent.flame || P.ui.frame) : P.ui.frame;
+          ctx.lineWidth = 1;
+          ctx.strokeRect(ar.x, ar.y, ar.w, ar.h);
+          if (cd > 0) {
+            ctx.fillStyle = 'rgba(11,10,8,0.55)';
+            ctx.fillRect(ar.x, ar.y, ar.w * Math.min(1, cd / ab.cd), ar.h);
+          }
+          ctx.textAlign = 'left';
+          ctx.font = '12px "Inter","IBM Plex Sans",system-ui,sans-serif';
+          ctx.fillStyle = active ? P.ui.text : P.ui.textDim;
+          ctx.fillText((ai + 1) + ' · ' + ab.name, ar.x + 8, ar.y + 17);
+          ctx.font = '11px "Inter","IBM Plex Sans",system-ui,sans-serif';
+          ctx.fillStyle = P.ui.textDim;
+          var costTxt = ab.cost > 0 ? (ab.cost + ' ' + (CLS.resource.id === 'mana' ? 'маны' : 'ярости')) : 'без затрат';
+          ctx.fillText(costTxt + (cd > 0 ? ' · ' + (Math.ceil(cd * 10) / 10) + ' с' : ''), ar.x + 8, ar.y + 34);
+        }
+      }
       // счётчик убийств
       ctx.textAlign = 'left';
       ctx.font = '12px "Inter",system-ui,sans-serif';
@@ -918,7 +1148,8 @@
       screenToWorld: screenToWorld,
       pickTile: pickTile,
       getCam: function () { return cam; },
-      project: project
+      project: project,
+      abilityRect: abilityRect
     };
   }
 

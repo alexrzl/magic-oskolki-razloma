@@ -54,6 +54,12 @@
 
   function createRun(seed, opts) {
     opts = opts || {};
+    var CL = Magic.Classes;
+    if (!CL) throw new Error('Sim.createRun: Magic.Classes не загружен (нужен js/classes.js до sim.js)');
+    var classId = (opts.classId && CL.isClass(opts.classId)) ? opts.classId : 'warrior';
+    var cls = CL.get(classId);
+    var heroLevel = (typeof opts.level === 'number' && opts.level >= 1) ? Math.floor(opts.level) : 1;
+    var classHp = cls.hp + (heroLevel - 1) * cls.hpPerLevel;
     var map = opts.map || Magic.ProcGen.generate(seed, opts.procgenOpts);
     var withCore = !opts.noCore && !!map.core;
     var hpMul = (typeof opts.enemyHpMul === 'number') ? opts.enemyHpMul : 1;
@@ -66,9 +72,12 @@
       state: 'playing',       // playing | dying | dead | sealing | sealed
       sealingT: 0,
       events: [],
-      stats: { kills: 0, elapsed: 0 },
+      stats: { kills: 0, elapsed: 0, xp: 0 },
       player: null,
       enemies: [],
+      pets: [],              // M2-02: призванные существа (стая Призывателя)
+      projectiles: [],       // M2-02: снаряды (огонь/лёд)
+      fx: [],                // M2-02: короткоживущие визуальные эффекты способностей
       core: null,
       enemyHpMul: hpMul,
       nextId: 1
@@ -80,7 +89,11 @@
       fromX: map.entry.x, fromY: map.entry.y,
       moveT: 1, moveDur: 0,
       dir: [0, 1],            // юг по умолчанию
-      hp: (typeof opts.hp === 'number') ? opts.hp : BALANCE.player.hp,
+      hp: (typeof opts.hp === 'number') ? opts.hp : classHp,
+      maxHp: classHp,
+      classId: classId,
+      level: heroLevel,
+      xp: (typeof opts.xp === 'number' && opts.xp >= 0) ? opts.xp : 0,
       state: 'idle',          // idle|walk|attack|hurt|dead
       animT: 0,
       attackCd: 0,
@@ -89,9 +102,18 @@
       hurtFlash: 0,
       dyingT: 0
     };
+    // M2-02: ресурс класса (Ярость/Мана), кулдауны слотов 0..2, текущая способность
+    sim.player.resourceId = cls.resource.id;
+    sim.player.resourceMax = cls.resource.max;
+    sim.player.resource = cls.resource.start;
+    sim.player.abilityCd = [0, 0, 0];
+    sim.player.attackSlot = 0;
+    sim.player.attackAbility = null;
+    sim.player.combatT = -100;
     // M2-01: бонусы экипировки (оружие → урон, доспех → броня, амулет → крит %)
+    // M2-02: базовый урон и рост от уровня — из класса
     var mods = opts.mods || {};
-    sim.player.damage = BALANCE.player.damage + (typeof mods.damage === 'number' ? mods.damage : 0);
+    sim.player.damage = cls.damage + (heroLevel - 1) * cls.damagePerLevel + (typeof mods.damage === 'number' ? mods.damage : 0);
     sim.player.armor = typeof mods.armor === 'number' ? mods.armor : 0;
     sim.player.crit = typeof mods.crit === 'number' ? mods.crit : 0;
 
@@ -110,7 +132,8 @@
         path: null, repathT: 0,
         telegraph: null,      // {x,y,dir,t,dur}
         hurtFlash: 0,
-        dyingT: 0
+        dyingT: 0,
+        slowT: 0, slowFactor: 1
       });
     }
 
@@ -130,7 +153,8 @@
         path: null, repathT: 0,
         telegraph: null,
         hurtFlash: 0,
-        dyingT: 0
+        dyingT: 0,
+        slowT: 0, slowFactor: 1
       });
     }
 
@@ -162,10 +186,31 @@
     };
     sim.inputAttack = function () {
       if (sim.state !== 'playing') return;
+      sim.useAbility(0);
+    };
+
+    // M2-02: способность слота 0..2 (клавиши 1–3 / клик по слоту HUD).
+    // Стоимость списывается в начале каста, эффект — в момент attackHitAt (0.24 с).
+    sim.useAbility = function (slot) {
+      if (sim.state !== 'playing' || sim.hub) return false;
       var p = sim.player;
-      if (p.attackCd > 0 || p.state === 'attack') return;
+      if (p.state === 'dead' || p.state === 'dying' || p.state === 'attack') return false;
+      var c = CL.get(p.classId);
+      if (!c) return false;
+      var ab = c.abilities[slot];
+      if (!ab) return false;
+      if (p.abilityCd[slot] > 0) return false;
+      if (p.resource < ab.cost) return false;
+      if (ab.kind === 'summon' && sim.pets.length + ab.pets.length > CL.MAX_PETS) return false;
+      if (ab.kind === 'chain' && chainTargets(sim, ab).length === 0) return false;
+      p.resource -= ab.cost;
       p.state = 'attack'; p.animT = 0; p.attackHitDone = false;
-      p.attackCd = BALANCE.player.attackCd;
+      p.attackSlot = slot; p.attackAbility = ab.id;
+      p.abilityCd[slot] = ab.cd;
+      if (slot === 0) p.attackCd = ab.cd;
+      p.combatT = sim.time;   // Ярость не угасает, пока идёт каст/бой
+      sim.log('abilityUsed', { id: ab.id, slot: slot, cost: ab.cost });
+      return true;
     };
 
     sim.tileFree = function (x, y, exceptEnt) {
@@ -177,6 +222,11 @@
         var e = sim.enemies[i];
         if (e === exceptEnt) continue;
         if (e.state !== 'dead' && e.state !== 'dying' && e.x === x && e.y === y) return false;
+      }
+      for (var pi = 0; pi < sim.pets.length; pi++) {
+        var pet = sim.pets[pi];
+        if (pet === exceptEnt) continue;
+        if (pet.state !== 'dead' && pet.x === x && pet.y === y) return false;
       }
       return true;
     };
@@ -195,11 +245,15 @@
         }
         if (sim.state === 'sealing' && sim.sealingT >= BALANCE.sealing.duration) sim.state = 'sealed';
         stepPlayer(sim, dt);
+        ageFx(sim, dt);
         return;
       }
       stepPlayer(sim, dt);
       for (var i = 0; i < sim.enemies.length; i++) stepEnemy(sim, sim.enemies[i], dt);
+      stepPets(sim, dt);
       if (sim.core) stepCore(sim, dt);
+      stepProjectiles(sim, dt);
+      ageFx(sim, dt);
       if (sim.state === 'dying') {
         sim.player.dyingT += dt;
         if (sim.player.dyingT >= BALANCE.death.anim) sim.state = 'dead';
@@ -241,14 +295,22 @@
     if (p.state === 'dead' || p.state === 'dying') { return; }
     p.attackCd = Math.max(0, p.attackCd - dt);
     p.hurtFlash = Math.max(0, p.hurtFlash - dt);
+    for (var ci = 0; ci < p.abilityCd.length; ci++) p.abilityCd[ci] = Math.max(0, p.abilityCd[ci] - dt);
+    // M2-02: Мана регенерирует; Ярость угасает вне боя (спустя decayDelay без урона/ударов)
+    var cls = Magic.Classes.get(p.classId);
+    if (cls) {
+      var res = cls.resource;
+      if (res.regen > 0) p.resource = Math.min(p.resourceMax, p.resource + res.regen * dt);
+      if (res.decay > 0 && sim.time - p.combatT > res.decayDelay) p.resource = Math.max(0, p.resource - res.decay * dt);
+    }
 
     if (p.state === 'attack') {
       p.animT += dt;
       if (!p.attackHitDone && p.animT >= B.attackHitAt) {
         p.attackHitDone = true;
-        resolvePlayerAttack(sim);
+        resolvePlayerAbility(sim);
       }
-      if (p.animT >= B.attackDur) { p.state = 'idle'; }
+      if (p.animT >= B.attackDur) { p.state = 'idle'; p.attackAbility = null; }
       return; // во время атаки герой стоит
     }
 
@@ -272,27 +334,152 @@
     }
   }
 
-  function resolvePlayerAttack(sim) {
-    var p = sim.player, B = BALANCE.player;
-    for (var i = 0; i < sim.enemies.length; i++) {
-      var e = sim.enemies[i];
-      if (e.state === 'dead' || e.state === 'dying') continue;
-      var dx = e.x - p.x, dy = e.y - p.y;
-      var d = Math.sqrt(dist2(e.x, e.y, p.x, p.y));
-      if (d > B.range) continue;
-      if (d === 0) { hitEnemy(sim, e); continue; }
-      var dot = (dx * p.dir[0] + dy * p.dir[1]) / d;
-      if (dot >= B.arcCos) hitEnemy(sim, e);
-    }
-    var c = sim.core;
-    if (c && (c.state === 'idle' || c.state === 'windup' || c.state === 'wave' || c.state === 'cooldown')) {
-      var cdx = c.x - p.x, cdy = c.y - p.y;
-      var cd = Math.sqrt(dist2(c.x, c.y, p.x, p.y));
-      if (cd <= B.range) {
-        var cdot = cd === 0 ? 1 : (cdx * p.dir[0] + cdy * p.dir[1]) / cd;
-        if (cdot >= B.arcCos) hitCore(sim, rollPlayerDamage(sim));
+  function gainRage(sim, amount) {
+    if (!amount) return;
+    var p = sim.player;
+    if (p.resourceId !== 'rage') return;
+    p.resource = Math.min(p.resourceMax, p.resource + amount);
+  }
+
+  // M2-02: эффект способности в момент удара (animT >= attackHitAt).
+  // melee — прежняя дуговая атака Воина (совместимость M0/M1); у остальных классов свой kind.
+  function resolvePlayerAbility(sim) {
+    var p = sim.player, CL = Magic.Classes;
+    var cls = CL.get(p.classId);
+    if (!cls) return;
+    var ab = cls.abilities[p.attackSlot] || cls.abilities[0];
+    var gain = cls.resource.gain || {};
+
+    if (ab.kind === 'melee') {
+      var hits = 0;
+      for (var i = 0; i < sim.enemies.length; i++) {
+        var e = sim.enemies[i];
+        if (e.state === 'dead' || e.state === 'dying') continue;
+        var dx = e.x - p.x, dy = e.y - p.y;
+        var d = Math.sqrt(dist2(e.x, e.y, p.x, p.y));
+        if (d > ab.range) continue;
+        if (d === 0) { hitEnemy(sim, e); hits++; continue; }
+        var dot = (dx * p.dir[0] + dy * p.dir[1]) / d;
+        if (dot >= ab.arcCos) { hitEnemy(sim, e); hits++; }
       }
+      var c = sim.core;
+      if (c && (c.state === 'idle' || c.state === 'windup' || c.state === 'wave' || c.state === 'cooldown')) {
+        var cdx = c.x - p.x, cdy = c.y - p.y;
+        var cd = Math.sqrt(dist2(c.x, c.y, p.x, p.y));
+        if (cd <= ab.range) {
+          var cdot = cd === 0 ? 1 : (cdx * p.dir[0] + cdy * p.dir[1]) / cd;
+          if (cdot >= ab.arcCos) { hitCore(sim, rollPlayerDamage(sim)); hits++; }
+        }
+      }
+      if (hits > 0) { p.combatT = sim.time; gainRage(sim, (gain.cleave || 0) * hits); }
+      return;
     }
+
+    if (ab.kind === 'whirlwind') {
+      var hitsW = 0;
+      var dmgW = Math.max(1, Math.round(p.damage * ab.damageMul));
+      for (var wi = 0; wi < sim.enemies.length; wi++) {
+        var we = sim.enemies[wi];
+        if (we.state === 'dead' || we.state === 'dying') continue;
+        if (Math.sqrt(dist2(we.x, we.y, p.x, p.y)) > ab.radius) continue;
+        damageEnemy(sim, we, dmgW, 'whirlwind'); hitsW++;
+      }
+      var wc = sim.core;
+      if (wc && wc.state !== 'dead' && wc.state !== 'dying' && Math.sqrt(dist2(wc.x, wc.y, p.x, p.y)) <= ab.radius) {
+        hitCore(sim, dmgW); hitsW++;
+      }
+      sim.fx.push({ kind: 'whirlwind', x: p.x, y: p.y, radius: ab.radius, born: sim.time, ttl: 0.28 });
+      if (hitsW > 0) { p.combatT = sim.time; gainRage(sim, (gain.whirlwind || 0) * hitsW); }
+      return;
+    }
+
+    if (ab.kind === 'dash') {
+      var tiles = [];
+      for (var di = 1; di <= ab.dist; di++) {
+        var nx = p.x + p.dir[0] * di, ny = p.y + p.dir[1] * di;
+        if (!Magic.ProcGen.isWalkable(sim.map, nx, ny)) break;
+        if (sim.core && sim.core.state !== 'dead' && sim.core.x === nx && sim.core.y === ny) break;
+        tiles.push({ x: nx, y: ny });
+      }
+      if (!tiles.length) { sim.log('dashBlocked'); return; }
+      var dmgD = Math.max(1, Math.round(p.damage * ab.damageMul));
+      var hitsD = 0;
+      for (var ei = 0; ei < sim.enemies.length; ei++) {
+        var de = sim.enemies[ei];
+        if (de.state === 'dead' || de.state === 'dying') continue;
+        for (var ti = 0; ti < tiles.length; ti++) {
+          if (de.x === tiles[ti].x && de.y === tiles[ti].y) { damageEnemy(sim, de, dmgD, 'dash'); hitsD++; break; }
+        }
+      }
+      sim.fx.push({ kind: 'dash', fromX: p.x, fromY: p.y, toX: tiles[tiles.length - 1].x, toY: tiles[tiles.length - 1].y, born: sim.time, ttl: 0.25 });
+      p.fromX = p.x; p.fromY = p.y;
+      p.x = tiles[tiles.length - 1].x; p.y = tiles[tiles.length - 1].y;
+      p.moveT = 1;
+      if (hitsD > 0) gainRage(sim, (gain.dash || 0) * hitsD);
+      p.combatT = sim.time;
+      return;
+    }
+
+    if (ab.kind === 'projectile') {
+      sim.projectiles.push({
+        id: sim.nextId++, kind: ab.projectile,
+        x: p.x, y: p.y, dx: p.dir[0], dy: p.dir[1],
+        speed: ab.speed, life: ab.range / ab.speed,
+        damage: Math.max(1, Math.round(p.damage * ab.damageMul)),
+        slow: ab.slow || 0, slowDur: ab.slowDur || 0,
+        born: sim.time
+      });
+      sim.log('projectileSpawn', { kind: ab.projectile, x: p.x, y: p.y, dir: p.dir.slice() });
+      p.combatT = sim.time;
+      return;
+    }
+
+    if (ab.kind === 'chain') {
+      var targets = chainTargets(sim, ab);
+      if (!targets.length) return;
+      var pts = [{ x: p.x, y: p.y }];
+      var dmgC = p.damage * ab.damageMul;
+      for (var k = 0; k < targets.length; k++) {
+        var te = targets[k];
+        damageEnemy(sim, te, Math.max(1, Math.round(dmgC)), 'lightning');
+        pts.push({ x: te.x, y: te.y });
+        dmgC *= ab.falloff;
+      }
+      sim.fx.push({ kind: 'lightning', points: pts, born: sim.time, ttl: 0.25 });
+      sim.log('chainLightning', { hits: targets.length });
+      p.combatT = sim.time;
+      return;
+    }
+
+    if (ab.kind === 'summon') {
+      for (var si = 0; si < ab.pets.length; si++) spawnPet(sim, ab.pets[si]);
+      p.combatT = sim.time;
+      return;
+    }
+  }
+
+  // Цепь молний: ближайшая живая цель в firstRange, затем до jumps целей в jumpRange.
+  function chainTargets(sim, ab) {
+    var p = sim.player;
+    var out = [], used = [];
+    function pick(fromX, fromY, range) {
+      var best = null, bd = Infinity;
+      for (var i = 0; i < sim.enemies.length; i++) {
+        var e = sim.enemies[i];
+        if (e.state === 'dead' || e.state === 'dying') continue;
+        if (used.indexOf(e.id) >= 0) continue;
+        var d2v = dist2(e.x, e.y, fromX, fromY);
+        if (d2v > range * range) continue;
+        if (d2v < bd || (d2v === bd && best && e.id < best.id)) { bd = d2v; best = e; }
+      }
+      return best;
+    }
+    var cur = pick(p.x, p.y, ab.firstRange);
+    while (cur && out.length < ab.jumps) {
+      out.push(cur); used.push(cur.id);
+      cur = pick(cur.x, cur.y, ab.jumpRange);
+    }
+    return out;
   }
 
   function hitCore(sim, amount) {
@@ -361,14 +548,30 @@
   }
 
   function hitEnemy(sim, e) {
-    e.hp -= rollPlayerDamage(sim);
+    damageEnemy(sim, e, rollPlayerDamage(sim), 'attack');
+  }
+
+  // M2-02: единая точка урона по врагу (атаки героя, способности, снаряды, питомцы).
+  // Начисляет опыт за убийство в sim.stats.xp (run переносит его герою в конце визита).
+  function damageEnemy(sim, e, amount, source) {
+    if (!e || e.state === 'dead' || e.state === 'dying') return;
+    e.hp -= amount;
     e.hurtFlash = 0.15;
-    sim.log('enemyHit', { id: e.id, hp: e.hp });
+    sim.log('enemyHit', { id: e.id, hp: e.hp, amount: amount, source: source || 'attack' });
+    sim.player.combatT = sim.time;
     if (e.hp <= 0) {
       e.state = 'dying'; e.dyingT = 0; e.telegraph = null;
       sim.stats.kills++;
+      sim.stats.xp = (sim.stats.xp || 0) + (Magic.Classes.XP[e.kind] || 0);
       sim.log('enemyKilled', { id: e.id });
     }
+  }
+
+  function applySlow(sim, e, factor, dur) {
+    if (!e || e.state === 'dead' || e.state === 'dying') return;
+    e.slowT = Math.max(e.slowT || 0, dur);
+    e.slowFactor = factor;
+    sim.log('enemySlowed', { id: e.id, factor: factor, dur: dur });
   }
 
   function applyDamageToPlayer(sim, amount) {
@@ -379,6 +582,9 @@
     var actual = Math.max(1, amount - armor);
     p.hp -= actual;
     p.hurtFlash = 0.2;
+    p.combatT = sim.time;
+    var cls = Magic.Classes.get(p.classId);
+    if (cls && cls.resource && cls.resource.gainDamaged) gainRage(sim, cls.resource.gainDamaged);
     sim.log('playerHit', { dmg: actual, raw: amount, hp: Math.max(0, p.hp) });
     if (p.hp <= 0) {
       p.hp = 0;
@@ -391,6 +597,10 @@
   function stepEnemy(sim, e, dt) {
     var B = (e.kind === 'guardian') ? BALANCE.guardian : BALANCE.ratnik, p = sim.player;
     e.hurtFlash = Math.max(0, e.hurtFlash - dt);
+    // M2-02: замедление (лёд) — скорость перемещения ×slowFactor, пока slowT > 0
+    var slowed = (e.slowT || 0) > 0;
+    if (slowed) e.slowT = Math.max(0, e.slowT - dt);
+    var moveSpeed = B.speed * (slowed ? (e.slowFactor || 0.5) : 1);
 
     if (e.state === 'dead') return;
     if (e.state === 'dying') {
@@ -435,7 +645,7 @@
         // путь пересчитываем от текущей клетки: ищем следующий шаг
         if (nxt.x === e.x && nxt.y === e.y) { e.path = e.path.slice(1); if (e.path.length > 1) nxt = e.path[1]; else nxt = null; }
         if (nxt && (Math.abs(nxt.x - e.x) + Math.abs(nxt.y - e.y)) === 1 && sim.tileFree(nxt.x, nxt.y, e)) {
-          beginStep(e, nxt.x, nxt.y, B.speed);
+          beginStep(e, nxt.x, nxt.y, moveSpeed);
           e.path.shift();
         } else if (e.repathT > 0.05) {
           e.repathT = 0; // блок — пересчитать
@@ -475,6 +685,155 @@
       if (e.moveT < 1) e.moveT = Math.min(1, e.moveT + dt / e.moveDur);
       if (e.stateT >= B.recover) { e.state = 'pursue'; e.repathT = 0; }
       return;
+    }
+  }
+
+  // ---- M2-02: питомцы (стая Призывателя), снаряды, эффекты ----
+
+  function freeAdjacentCell(sim, x, y) {
+    var dirs = [[1, 0], [0, 1], [-1, 0], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]];
+    for (var i = 0; i < dirs.length; i++) {
+      var tx = x + dirs[i][0], ty = y + dirs[i][1];
+      if (sim.tileFree(tx, ty, null)) return { x: tx, y: ty };
+    }
+    return null;
+  }
+
+  function spawnPet(sim, kind) {
+    var CL = Magic.Classes;
+    var def = CL.PETS[kind];
+    if (!def) return null;
+    if (sim.pets.length >= CL.MAX_PETS) return null;
+    var p = sim.player;
+    var cell = freeAdjacentCell(sim, p.x, p.y);
+    if (!cell) return null;
+    var pet = {
+      id: sim.nextId++, kind: kind,
+      x: cell.x, y: cell.y, fromX: cell.x, fromY: cell.y,
+      moveT: 1, moveDur: 0, dir: [0, 1],
+      hp: def.hp, maxHp: def.hp, state: 'follow',
+      animT: 0, stateT: 0, path: null, repathT: 0,
+      atkCd: 0, ttl: def.ttl, hurtFlash: 0,
+      damage: Math.max(1, Math.round(p.damage * def.damageMul))
+    };
+    sim.pets.push(pet);
+    sim.log('petSummoned', { id: pet.id, kind: kind, x: pet.x, y: pet.y });
+    sim.fx.push({ kind: 'summon', x: cell.x, y: cell.y, born: sim.time, ttl: 0.35 });
+    return pet;
+  }
+
+  // Ближайшая враждебная цель (враг или Ядро) в радиусе; ничьи решаются по id.
+  function nearestHostile(sim, x, y, radius) {
+    var best = null, bd = Infinity;
+    for (var i = 0; i < sim.enemies.length; i++) {
+      var e = sim.enemies[i];
+      if (e.state === 'dead' || e.state === 'dying') continue;
+      var d = dist2(e.x, e.y, x, y);
+      if (d > radius * radius) continue;
+      if (d < bd || (d === bd && best && e.id < best.id)) { bd = d; best = { obj: e, x: e.x, y: e.y, id: e.id, isCore: false }; }
+    }
+    var c = sim.core;
+    if (c && c.state !== 'dead' && c.state !== 'dying') {
+      var cd = dist2(c.x, c.y, x, y);
+      if (cd <= radius * radius && cd < bd) { bd = cd; best = { obj: c, x: c.x, y: c.y, id: c.id, isCore: true }; }
+    }
+    return best;
+  }
+
+  function petMoveToward(sim, pet, tx, ty, speed, dt) {
+    pet.repathT -= dt;
+    if (pet.moveT < 1) { pet.moveT = Math.min(1, pet.moveT + dt / pet.moveDur); return; }
+    if (pet.repathT <= 0) {
+      pet.path = Magic.ProcGen.bfsPath(sim.map, pet.x, pet.y, tx, ty);
+      pet.repathT = BALANCE.repath;
+    }
+    if (pet.path && pet.path.length > 1) {
+      var nxt = pet.path[1];
+      if (nxt.x === pet.x && nxt.y === pet.y) { pet.path = pet.path.slice(1); nxt = pet.path.length > 1 ? pet.path[1] : null; }
+      if (nxt && (Math.abs(nxt.x - pet.x) + Math.abs(nxt.y - pet.y)) === 1 && sim.tileFree(nxt.x, nxt.y, pet)) {
+        beginStep(pet, nxt.x, nxt.y, speed);
+        pet.path.shift();
+      } else if (pet.repathT > 0.05) {
+        pet.repathT = 0;
+      }
+    }
+  }
+
+  function stepPets(sim, dt) {
+    if (!sim.pets.length) return;
+    for (var i = sim.pets.length - 1; i >= 0; i--) {
+      var pet = sim.pets[i];
+      pet.hurtFlash = Math.max(0, pet.hurtFlash - dt);
+      pet.atkCd = Math.max(0, pet.atkCd - dt);
+      if (pet.animT > 0) pet.animT = Math.max(0, pet.animT - dt);
+      pet.ttl -= dt;
+      if (pet.ttl <= 0) { sim.log('petExpired', { id: pet.id, kind: pet.kind }); sim.pets.splice(i, 1); continue; }
+      var def = Magic.Classes.PETS[pet.kind];
+      if (!def) { sim.pets.splice(i, 1); continue; }
+      var target = nearestHostile(sim, pet.x, pet.y, def.aggroRadius);
+      if (target) {
+        var man = Math.abs(target.x - pet.x) + Math.abs(target.y - pet.y);
+        if (man <= 1 && pet.moveT >= 1) {
+          pet.dir = Math.abs(target.x - pet.x) >= Math.abs(target.y - pet.y)
+            ? [target.x > pet.x ? 1 : (target.x < pet.x ? -1 : 0), 0]
+            : [0, target.y > pet.y ? 1 : (target.y < pet.y ? -1 : 0)];
+          if (pet.atkCd <= 0) {
+            pet.atkCd = def.attackCd; pet.animT = 0.2;
+            if (target.isCore) hitCore(sim, pet.damage);
+            else damageEnemy(sim, target.obj, pet.damage, 'pet:' + pet.kind);
+            sim.log('petHit', { id: pet.id, kind: pet.kind, targetId: target.id, dmg: pet.damage });
+          }
+        } else {
+          petMoveToward(sim, pet, target.x, target.y, def.speed, dt);
+        }
+      } else {
+        var pl = sim.player;
+        if (Math.abs(pl.x - pet.x) + Math.abs(pl.y - pet.y) > 1) petMoveToward(sim, pet, pl.x, pl.y, def.speed, dt);
+        else if (pet.moveT < 1) pet.moveT = Math.min(1, pet.moveT + dt / pet.moveDur);
+      }
+    }
+  }
+
+  function stepProjectiles(sim, dt) {
+    for (var i = sim.projectiles.length - 1; i >= 0; i--) {
+      var pr = sim.projectiles[i];
+      pr.life -= dt;
+      if (pr.life <= 0) { sim.projectiles.splice(i, 1); continue; }
+      var nx = pr.x + pr.dx * pr.speed * dt, ny = pr.y + pr.dy * pr.speed * dt;
+      if (!Magic.ProcGen.isWalkable(sim.map, Math.round(nx), Math.round(ny))) {
+        sim.fx.push({ kind: 'impact', x: nx, y: ny, element: pr.kind, born: sim.time, ttl: 0.18 });
+        sim.projectiles.splice(i, 1);
+        continue;
+      }
+      pr.x = nx; pr.y = ny;
+      var hit = null;
+      for (var j = 0; j < sim.enemies.length; j++) {
+        var e = sim.enemies[j];
+        if (e.state === 'dead' || e.state === 'dying') continue;
+        if (dist2(pr.x, pr.y, e.x, e.y) <= 0.55 * 0.55) { hit = e; break; }
+      }
+      if (hit) {
+        damageEnemy(sim, hit, pr.damage, pr.kind);
+        if (pr.slow) applySlow(sim, hit, pr.slow, pr.slowDur);
+        sim.fx.push({ kind: 'impact', x: pr.x, y: pr.y, element: pr.kind, born: sim.time, ttl: 0.18 });
+        sim.projectiles.splice(i, 1);
+        continue;
+      }
+      var c = sim.core;
+      if (c && c.state !== 'dead' && c.state !== 'dying' && dist2(pr.x, pr.y, c.x, c.y) <= 0.6 * 0.6) {
+        hitCore(sim, pr.damage);
+        sim.fx.push({ kind: 'impact', x: pr.x, y: pr.y, element: pr.kind, born: sim.time, ttl: 0.18 });
+        sim.projectiles.splice(i, 1);
+        continue;
+      }
+    }
+  }
+
+  function ageFx(sim, dt) {
+    for (var i = sim.fx.length - 1; i >= 0; i--) {
+      var f = sim.fx[i];
+      f.age = (f.age || 0) + dt;
+      if (f.age >= f.ttl) sim.fx.splice(i, 1);
     }
   }
 

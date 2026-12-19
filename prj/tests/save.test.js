@@ -4,6 +4,7 @@
 'use strict';
 require('../js/rng.js');
 require('../js/procgen.js');
+require('../js/classes.js');
 require('../js/sim.js');
 require('../js/loot.js');
 require('../js/run.js');
@@ -89,9 +90,9 @@ function memStorage(initial) {
   var json = JSON.stringify(snap);
   check('снимок сериализуется в JSON без циклов', typeof json === 'string' && json.length > 0, json.length + ' B');
   check('размер снимка — единицы КБ (<4 КБ)', json.length < 4096, json.length + ' B');
-  check('формат/схема/ключ: magic.save, schema 4', snap.format === Save.FORMAT && snap.schema === 4 && Save.KEY === 'magic.save');
-  check('hero: warrior, level 1, hp/maxHp = 100/100',
-    snap.hero.classId === 'warrior' && snap.hero.level === 1 && snap.hero.hp === 100 && snap.hero.maxHp === 100,
+  check('формат/схема/ключ: magic.save, schema 5', snap.format === Save.FORMAT && snap.schema === 5 && Save.KEY === 'magic.save');
+  check('hero: warrior, level 1, xp 0, hp/maxHp = 100/100',
+    snap.hero.classId === 'warrior' && snap.hero.level === 1 && snap.hero.xp === 0 && snap.hero.hp === 100 && snap.hero.maxHp === 100,
     JSON.stringify(snap.hero));
   check('run: seed/state/portal/sealed/visits/time',
     snap.run.seed === 'save-diag' && snap.run.state === 'hub' && snap.run.portal === 1 && snap.run.sealed === 0 &&
@@ -319,17 +320,17 @@ function memStorage(initial) {
   var rawV1 = JSON.stringify(v1);
   var s = memStorage(); s.setItem(Save.KEY, rawV1);
   var l = Save.load(s);
-  check('v1→v4: status ok, migratedFrom=1, schema=4', l.status === 'ok' && l.migratedFrom === 1 && l.save.schema === 4,
+  check('v1→v5: status ok, migratedFrom=1, schema=5', l.status === 'ok' && l.migratedFrom === 1 && l.save.schema === 5,
     'status=' + l.status + ' from=' + l.migratedFrom);
-  check('v1→v4: seed/portal/sealed/visits/time/hero.hp перенесены', l.save.run.seed === 'legacy-seed-7' &&
+  check('v1→v5: seed/portal/sealed/visits/time/hero.hp перенесены', l.save.run.seed === 'legacy-seed-7' &&
     l.save.run.portal === 3 && l.save.run.sealed === 2 && l.save.run.visits['2'] === 1 &&
     l.save.run.time === 321.5 && l.save.hero.hp === 70, JSON.stringify(l.save.run));
-  check('v1→v4: hero/счёт/records получили значения по умолчанию',
+  check('v1→v5: hero/счёт/records получили значения по умолчанию',
     l.save.hero.classId === 'warrior' && l.save.hero.maxHp === 100 && l.save.hero.level === 1 &&
     JSON.stringify(l.save.records) === '{"best":null,"runs":1}' && l.save.run.number === 1 &&
     l.save.run.infinite === false && l.save.run.kills === 0 && l.save.run.recordBeaten === false);
-  check('v1→v4: сырой старый сейв сохранён в magic.save.backup (не потерян)', s.getItem(Save.BACKUP_KEY) === rawV1);
-  check('v1→v4: основной ключ переписан в v4', JSON.parse(s.getItem(Save.KEY)).schema === 4 && l.rewritten === true && l.backupOk === true);
+  check('v1→v5: сырой старый сейв сохранён в magic.save.backup (не потерян)', s.getItem(Save.BACKUP_KEY) === rawV1);
+  check('v1→v5: основной ключ переписан в v5', JSON.parse(s.getItem(Save.KEY)).schema === 5 && l.rewritten === true && l.backupOk === true);
   var again = Save.load(s);
   check('повторная загрузка после миграции: ok без migratedFrom', again.status === 'ok' && !again.migratedFrom && again.save.run.seed === 'legacy-seed-7');
 
@@ -341,7 +342,7 @@ function memStorage(initial) {
   var v1big = JSON.parse(rawV1); v1big.playerHp = 500; v1big.state = 'dead';
   var s2 = memStorage(); s2.setItem(Save.KEY, JSON.stringify(v1big));
   var l2 = Save.load(s2);
-  check('v1→v4: hp>max клампится к 100; состояния dead сохраняется', l2.status === 'ok' && l2.save.hero.hp === 100 && l2.save.run.state === 'dead');
+  check('v1→v5: hp>max клампится к 100; состояния dead сохраняется', l2.status === 'ok' && l2.save.hero.hp === 100 && l2.save.run.state === 'dead');
   var r2 = Save.restore(l2.save);
   check('restore мигрированного dead: state=dead', r2.state === 'dead' && r2.sealed === 2 && r2.portal === 3);
 
@@ -362,29 +363,29 @@ function memStorage(initial) {
   var rawV2 = JSON.stringify(v2);
   var s = memStorage(); s.setItem(Save.KEY, rawV2);
   var l = Save.load(s);
-  check('v2→v4: status ok, migratedFrom=2, schema=4', l.status === 'ok' && l.migratedFrom === 2 && l.save.schema === 4,
+  check('v2→v5: status ok, migratedFrom=2, schema=5', l.status === 'ok' && l.migratedFrom === 2 && l.save.schema === 5,
     'status=' + l.status + ' from=' + l.migratedFrom);
-  check('v2→v4: данные M1-02 перенесены (seed/hero/run/records.best)',
+  check('v2→v5: данные M1-02 перенесены (seed/hero/run/records.best)',
     l.save.run.seed === 'v2-seed' && l.save.hero.hp === 70 && l.save.run.portal === 3 && l.save.run.sealed === 2 &&
     l.save.run.time === 42.5 && l.save.records.best.portals === 2 && l.save.records.best.kills === 5);
-  check('v2→v4: новые поля по умолчанию (number=1, infinite=false, kills=0, recordBeaten=false, runs=1)',
+  check('v2→v5: новые поля по умолчанию (number=1, infinite=false, kills=0, recordBeaten=false, runs=1)',
     l.save.run.number === 1 && l.save.run.infinite === false && l.save.run.kills === 0 &&
     l.save.run.recordBeaten === false && l.save.records.runs === 1,
     JSON.stringify({ n: l.save.run.number, inf: l.save.run.infinite, runs: l.save.records.runs }));
-  check('v2→v4: сырой v2 в magic.save.backup, основной ключ переписан в v4',
-    s.getItem(Save.BACKUP_KEY) === rawV2 && JSON.parse(s.getItem(Save.KEY)).schema === 4);
+  check('v2→v5: сырой v2 в magic.save.backup, основной ключ переписан в v5',
+    s.getItem(Save.BACKUP_KEY) === rawV2 && JSON.parse(s.getItem(Save.KEY)).schema === 5);
 
   var bestNoKills = JSON.parse(rawV2); bestNoKills.records.best = { portals: 2, timeSec: 300 };
   var s2 = memStorage(); s2.setItem(Save.KEY, JSON.stringify(bestNoKills));
   var l2 = Save.load(s2);
-  check('v2→v4: records.best без kills получает kills=0 и проходит валидацию v4',
+  check('v2→v5: records.best без kills получает kills=0 и проходит валидацию v5',
     l2.status === 'ok' && l2.save.records.best.kills === 0, l2.status + ' ' + (l2.errors || l2.reason || ''));
   var rr = Save.restore(l2.save);
-  check('v2→v4 restore: портал №1, hp=70, рекорд перенесён',
+  check('v2→v5 restore: портал №1, hp=70, рекорд перенесён',
     rr.state === 'hub' && rr.portal === 1 && rr.sealed === 0 && rr.playerHp === 70 && rr.records.best.timeSec === 300 && rr.number === 1);
 })();
 
-// ============ 9c. Миграция v3 (M1-03) → v4 (M2-01: золото/экипировка героя) ============
+// ============ 9c. Миграция v3 (M1-03) → v4 → v5 (M2-01 золото/экипировка → M2-02 класс/опыт) ============
 (function () {
   var v3 = {
     format: Save.FORMAT, schema: 3, savedAt: 123,
@@ -396,22 +397,57 @@ function memStorage(initial) {
   var rawV3 = JSON.stringify(v3);
   var s = memStorage(); s.setItem(Save.KEY, rawV3);
   var l = Save.load(s);
-  check('v3→v4: status ok, migratedFrom=3, schema=4', l.status === 'ok' && l.migratedFrom === 3 && l.save.schema === 4,
+  check('v3→v5: status ok, migratedFrom=3, schema=5', l.status === 'ok' && l.migratedFrom === 3 && l.save.schema === 5,
     'status=' + l.status + ' from=' + l.migratedFrom);
-  check('v3→v4: данные M1-03 перенесены (hero.hp/level, run, records)',
+  check('v3→v5: данные M1-03 перенесены (hero.hp/level, run, records)',
     l.save.hero.hp === 55 && l.save.hero.level === 2 && l.save.run.seed === 'v3-seed' && l.save.run.number === 2 &&
     l.save.run.kills === 9 && l.save.records.best.portals === 3 && l.save.records.runs === 2);
-  check('v3→v4: золото=0, слоты пустые (equipment null×3)', l.save.hero.gold === 0 &&
+  check('v3→v5: v4→v5 даёт xp=60 (уровень 2) и maxHp=110 (Воин 2 ур.)',
+    l.save.hero.xp === 60 && l.save.hero.maxHp === 110, JSON.stringify({ xp: l.save.hero.xp, maxHp: l.save.hero.maxHp }));
+  check('v3→v5: золото=0, слоты пустые (equipment null×3)', l.save.hero.gold === 0 &&
     JSON.stringify(l.save.hero.equipment) === '{"weapon":null,"armor":null,"amulet":null}',
     JSON.stringify(l.save.hero));
-  check('v3→v4: сырой v3 в magic.save.backup, основной ключ переписан в v4',
-    s.getItem(Save.BACKUP_KEY) === rawV3 && JSON.parse(s.getItem(Save.KEY)).schema === 4);
+  check('v3→v5: сырой v3 в magic.save.backup, основной ключ переписан в v5',
+    s.getItem(Save.BACKUP_KEY) === rawV3 && JSON.parse(s.getItem(Save.KEY)).schema === 5);
   var rr = Save.restore(l.save);
-  check('v3→v4 restore: портал №1, hp=55, gold=0, экипировка пуста, номер 2',
+  check('v3→v5 restore: портал №1, hp=55, gold=0, экипировка пуста, номер 2',
     rr.state === 'hub' && rr.portal === 1 && rr.sealed === 0 && rr.playerHp === 55 && rr.hero.gold === 0 &&
     rr.hero.equipment.weapon === null && rr.hero.level === 2 && rr.number === 2);
   var again = Save.load(s);
-  check('v3→v4: повторная загрузка — ok без миграции', again.status === 'ok' && !again.migratedFrom && again.save.schema === 4);
+  check('v3→v5: повторная загрузка — ok без миграции', again.status === 'ok' && !again.migratedFrom && again.save.schema === 5);
+})();
+
+// ============ 9d. Миграция v4 (M2-01) → v5 (M2-02: класс, опыт, уровень) ============
+(function () {
+  var v4 = {
+    format: Save.FORMAT, schema: 4, savedAt: 1700000000000,
+    hero: { classId: 'warrior', level: 2, hp: 55, maxHp: 100, gold: 12,
+            equipment: { weapon: { slot: 'weapon', rarity: 'magic', name: 'Тесак', portal: 1, value: 3 }, armor: null, amulet: null } },
+    run: { seed: 'v4-seed', state: 'hub', portal: 2, sealed: 1, visits: { '1': 1 }, time: 12.5,
+           number: 1, infinite: false, kills: 4, recordBeaten: false },
+    records: { best: { portals: 1, timeSec: 12.5, kills: 4 }, runs: 1 }
+  };
+  var rawV4 = JSON.stringify(v4);
+  var s = memStorage(); s.setItem(Save.KEY, rawV4);
+  var l = Save.load(s);
+  check('v4→v5: status ok, migratedFrom=4, schema=5', l.status === 'ok' && l.migratedFrom === 4 && l.save.schema === 5,
+    'status=' + l.status + ' from=' + l.migratedFrom + ' errors=' + (l.errors || []).join(','));
+  check('v4→v5: уровень 2 → xp=60, maxHp=110; класс/золото/экипировка перенесены',
+    l.save.hero.level === 2 && l.save.hero.xp === 60 && l.save.hero.maxHp === 110 && l.save.hero.gold === 12 &&
+    l.save.hero.equipment.weapon.name === 'Тесак' && l.save.hero.classId === 'warrior',
+    JSON.stringify(l.save.hero));
+  check('v4→v5: сырой v4 в magic.save.backup, основной ключ переписан в v5',
+    s.getItem(Save.BACKUP_KEY) === rawV4 && JSON.parse(s.getItem(Save.KEY)).schema === 5);
+  var rr = Save.restore(l.save);
+  check('v4→v5 restore: герой 2 ур., xp=60, hp=55, хаб с maxHp 110',
+    rr.hero.level === 2 && rr.hero.xp === 60 && rr.playerHp === 55 && rr.hub.player.maxHp === 110);
+  var again = Save.load(s);
+  check('v4→v5: повторная загрузка — ok без миграции', again.status === 'ok' && !again.migratedFrom && again.save.schema === 5);
+
+  var badClass = JSON.parse(rawV4); badClass.hero.classId = 'paladin';
+  var s2 = memStorage(); s2.setItem(Save.KEY, JSON.stringify(badClass));
+  var l2 = Save.load(s2);
+  check('v4→v5: неизвестный класс → Воин по умолчанию', l2.status === 'ok' && l2.save.hero.classId === 'warrior');
 })();
 
 // ============ 10. Идемпотентность: двойная запись подряд ============

@@ -7,7 +7,7 @@
 
   var SAVE = {
     FORMAT: 'magic-oskolki-razloma/save',
-    SCHEMA: 4,                        // v1 — плоский run (M1-01), v2 — конверт M1-02, v3 — счёт/рекорды (M1-03), v4 — золото/экипировка (M2-01)
+    SCHEMA: 5,                        // v1 — плоский run, v2 — конверт, v3 — счёт/рекорды, v4 — золото/экипировка, v5 — класс/опыт (M2-02)
     KEY: 'magic.save',                // основной ключ localStorage
     BACKUP_KEY: 'magic.save.backup',  // сырой старый сейв, перенесённый миграцией
     BROKEN_KEY: 'magic.save.broken',  // сырой повреждённый/чужой сейв
@@ -50,7 +50,10 @@
     if (!isObj(h)) e.push('hero');
     else {
       if (typeof h.classId !== 'string' || !h.classId) e.push('hero.classId');
+      else if (Magic.Classes && !Magic.Classes.isClass(h.classId)) e.push('hero.classId');
       if (!isInt(h.level) || h.level < 1) e.push('hero.level');
+      if (!isInt(h.xp) || h.xp < 0) e.push('hero.xp');
+      else if (Magic.Classes && isInt(h.level) && h.level !== Magic.Classes.levelFromXp(h.xp)) e.push('hero.level');
       if (!isNum(h.hp) || h.hp < 0) e.push('hero.hp');
       if (!isNum(h.maxHp) || h.maxHp <= 0) e.push('hero.maxHp');
       else if (isNum(h.hp) && h.hp > h.maxHp) e.push('hero.hp>max');
@@ -172,7 +175,25 @@
       records: clone(old.records)
     };
   }
-  var MIGRATIONS = { 1: migrateV1toV2, 2: migrateV2toV3, 3: migrateV3toV4 };
+  // v4 (M2-01) → v5 (M2-02): опыт героя из уровня, класс по умолчанию — воин, maxHp по классу/уровню
+  function migrateV4toV5(old) {
+    var h = clone(old.hero);
+    if (typeof h.classId !== 'string' || !Magic.Classes.isClass(h.classId)) h.classId = 'warrior';
+    var lvl = (isInt(h.level) && h.level >= 1) ? h.level : 1;
+    h.xp = Magic.Classes.xpForLevel(lvl);
+    h.level = Magic.Classes.levelFromXp(h.xp);
+    h.maxHp = Magic.Classes.maxHp(h.classId, h.level);
+    if (isNum(h.hp) && h.hp > h.maxHp) h.hp = h.maxHp;
+    return {
+      format: SAVE.FORMAT,
+      schema: 5,
+      savedAt: isNum(old.savedAt) ? old.savedAt : 0,
+      hero: h,
+      run: clone(old.run),
+      records: clone(old.records)
+    };
+  }
+  var MIGRATIONS = { 1: migrateV1toV2, 2: migrateV2toV3, 3: migrateV3toV4, 4: migrateV4toV5 };
 
   function schemaOf(obj) {
     if (!isObj(obj)) return null;
@@ -239,12 +260,13 @@
   }
 
   // ---- снимок ----
-  function heroHpOf(run) {
+  function heroHpOf(run, hpMax) {
     var hp;
     if ((run.state === 'level' || run.state === 'dead') && run.level && run.level.player && isNum(run.level.player.hp)) hp = run.level.player.hp;
     else hp = run.playerHp;
     if (!isNum(hp)) hp = 0;
-    return Math.max(0, Math.min(maxHp(), Math.round(hp)));
+    var cap = (isNum(hpMax) && hpMax > 0) ? hpMax : maxHp();
+    return Math.max(0, Math.min(cap, Math.round(hp)));
   }
 
   function snapshot(run, now) {
@@ -257,16 +279,22 @@
     if (records.runs < number) records.runs = number;
     var h = (run.hero && typeof run.hero === 'object') ? run.hero : {};
     var eq = (h.equipment && typeof h.equipment === 'object') ? h.equipment : {};
-    var heroLevel = (isInt(h.level) && h.level >= 1) ? h.level : ((isInt(run.heroLevel) && run.heroLevel >= 1) ? run.heroLevel : 1);
+    var classId = (typeof h.classId === 'string' && Magic.Classes.isClass(h.classId)) ? h.classId : 'warrior';
+    var heroXp = (isInt(h.xp) && h.xp >= 0) ? h.xp
+      : ((isInt(h.level) && h.level >= 1) ? Magic.Classes.xpForLevel(h.level)
+        : ((isInt(run.heroLevel) && run.heroLevel >= 1) ? Magic.Classes.xpForLevel(run.heroLevel) : 0));
+    var heroLevel = Magic.Classes.levelFromXp(heroXp);
+    var heroMaxHp = Magic.Classes.maxHp(classId, heroLevel);
     return {
       format: SAVE.FORMAT,
       schema: SAVE.SCHEMA,
       savedAt: typeof now === 'number' ? now : Date.now(),
       hero: {
-        classId: (typeof h.classId === 'string' && h.classId) ? h.classId : 'warrior',
+        classId: classId,
         level: heroLevel,
-        hp: heroHpOf(run),
-        maxHp: maxHp(),
+        xp: heroXp,
+        hp: heroHpOf(run, heroMaxHp),
+        maxHp: heroMaxHp,
         gold: (isInt(h.gold) && h.gold >= 0) ? h.gold : 0,
         equipment: { weapon: eq.weapon || null, armor: eq.armor || null, amulet: eq.amulet || null }
       },
@@ -325,7 +353,8 @@
     var errs = validate(save);
     if (errs.length) throw new Error('restore: invalid save (' + errs.join(', ') + ')');
     var r = save.run;
-    var hp = Math.max(0, Math.min(maxHp(), save.hero.hp));
+    var restoreMaxHp = Magic.Classes.maxHp(save.hero.classId, save.hero.level);
+    var hp = Math.max(0, Math.min(restoreMaxHp, save.hero.hp));
     var run = Magic.Run.create(r.seed, {
       hp: r.state === 'dead' ? 0 : hp,
       records: clone(save.records),
@@ -333,6 +362,7 @@
       hero: {
         classId: save.hero.classId,
         level: save.hero.level,
+        xp: save.hero.xp,
         gold: save.hero.gold,
         equipment: clone(save.hero.equipment)
       }
