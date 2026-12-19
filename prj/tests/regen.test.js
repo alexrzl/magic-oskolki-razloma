@@ -8,6 +8,7 @@ require('../js/procgen.js');
 require('../js/classes.js');
 require('../js/sim.js');
 require('../js/loot.js');
+require('../js/economy.js');
 require('../js/run.js');
 require('../js/save.js');
 var Magic = globalThis.Magic;

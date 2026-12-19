@@ -250,6 +250,15 @@
         var tc = m.torches[i];
         items.push({ depth: tc.x + tc.y + 0.3, kind: 'torch', obj: tc, pr: project(tc.x, tc.y) });
       }
+      // M2-04: могила в хабе — тёплый след 1×2 и камень-маркер (если есть что вернуть)
+      if (sim.hub && sim.grave && sim.graveZone) {
+        for (var gz = 0; gz < sim.graveZone.length; gz++) {
+          var gc = sim.graveZone[gz];
+          items.push({ depth: gc.x + gc.y + 0.05, kind: 'graveTrace', pr: project(gc.x, gc.y) });
+        }
+        var gmark = sim.graveZone[sim.graveZone.length - 1];
+        items.push({ depth: gmark.x + gmark.y + 0.35, kind: 'grave', obj: sim.grave, pr: project(gmark.x, gmark.y) });
+      }
       // цель: Ядро разлома на уровне / портал №N в Междумирье
       if (sim.core) items.push({ depth: sim.core.x + sim.core.y + 0.4, kind: 'core', pr: project(sim.core.x, sim.core.y) });
       else items.push({ depth: m.goal.x + m.goal.y + 0.4, kind: 'goal', pr: project(m.goal.x, m.goal.y) });
@@ -292,6 +301,59 @@
         else if (it.kind === 'enemy') drawRatnik(it.obj, it.pr, sim.time);
         else if (it.kind === 'pet') drawPet(it.obj, it.pr, sim.time);
         else if (it.kind === 'hero') drawHero(it.obj, it.pr, sim.time);
+        else if (it.kind === 'graveTrace') drawGraveTrace(it.pr);
+        else if (it.kind === 'grave') drawGrave(it.obj, it.pr);
+      }
+      if (sim.hub && sim.altar) drawAltarLegend(project(sim.altar.x, sim.altar.y));
+    }
+
+    // M2-04: зона могилы 1×2 — едва тёплый след #8A4F12 (specs/hub-mezhumirye.md)
+    function drawGraveTrace(pr) {
+      ctx.save();
+      ctx.globalAlpha = 0.32;
+      ctx.fillStyle = P.amber.ember;
+      diamond(ctx, pr.sx, pr.sy, TW * 0.82, TH * 0.82);
+      ctx.fill();
+      ctx.restore();
+    }
+    // M2-04: камень-маркер могилы у портала (серый камень, тёплая трещина, подпись с номером портала)
+    function drawGrave(grave, pr) {
+      ctx.save();
+      ctx.globalAlpha = 0.28;
+      ctx.fillStyle = P.amber.ember;
+      ctx.beginPath(); ctx.ellipse(pr.sx, pr.sy - 4, 24, 10, 0, 0, Math.PI * 2); ctx.fill();
+      ctx.globalAlpha = 1;
+      ctx.fillStyle = P.ratnik.boneShadow;
+      ctx.beginPath();
+      ctx.moveTo(pr.sx - 11, pr.sy - 4);
+      ctx.lineTo(pr.sx - 11, pr.sy - 30);
+      ctx.quadraticCurveTo(pr.sx - 11, pr.sy - 42, pr.sx, pr.sy - 42);
+      ctx.quadraticCurveTo(pr.sx + 11, pr.sy - 42, pr.sx + 11, pr.sy - 30);
+      ctx.lineTo(pr.sx + 11, pr.sy - 4);
+      ctx.closePath(); ctx.fill();
+      ctx.strokeStyle = P.ui.frame; ctx.lineWidth = 1; ctx.stroke();
+      // тёплая трещина-руна
+      ctx.strokeStyle = P.amber.ember; ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(pr.sx, pr.sy - 34); ctx.lineTo(pr.sx, pr.sy - 12);
+      ctx.moveTo(pr.sx - 4, pr.sy - 24); ctx.lineTo(pr.sx + 4, pr.sy - 24);
+      ctx.stroke();
+      ctx.restore();
+      ctx.textAlign = 'center';
+      ctx.font = '11px "Inter","IBM Plex Sans",system-ui,sans-serif';
+      ctx.fillStyle = P.ui.textDim;
+      ctx.fillText('Могила · портал №' + (grave ? grave.portal : '—'), pr.sx, pr.sy - 50);
+    }
+    // M2-04: подпись алтаря зелий над центральным костром-алтарём
+    function drawAltarLegend(pr) {
+      ctx.textAlign = 'center';
+      ctx.font = '11px "Inter","IBM Plex Sans",system-ui,sans-serif';
+      ctx.fillStyle = P.amber.flame;
+      ctx.fillText('Алтарь зелий', pr.sx, pr.sy - 62);
+      if (Magic.Economy) {
+        ctx.font = '10px "Inter","IBM Plex Sans",system-ui,sans-serif';
+        ctx.fillStyle = P.ui.textDim;
+        ctx.fillText(Magic.Economy.potionPrice() + ' зол. за зелье', pr.sx, pr.sy - 48);
       }
     }
 
@@ -1126,6 +1188,10 @@
       var total = 3 * AB_W + 2 * AB_GAP;
       return { x: (W - total) / 2 + i * (AB_W + AB_GAP), y: H - 62, w: AB_W, h: AB_H };
     }
+    // M2-04: пояс зелий в HUD (слева от слотов способностей); клик по нему = выпить зелье
+    function potionRect() {
+      return { x: 266, y: H - 58, w: 128, h: 40 };
+    }
 
     // ---- HUD (docs/art/layout-m0.md) ----
     function drawHud(sim, ui) {
@@ -1222,6 +1288,21 @@
         ctx.fillRect(rbX, rbY, rbW * rFrac, rbH);
         ctx.strokeStyle = P.ui.frame; ctx.lineWidth = 1; ctx.strokeRect(rbX, rbY, rbW, rbH);
       }
+      // M2-04: пояс зелий (HUD; Q или клик по поясу — выпить)
+      var prc = potionRect();
+      var potions = ui.potions || 0;
+      var beltMax = ui.beltMax || (Magic.Economy ? Magic.Economy.beltMax() : 3);
+      ctx.fillStyle = 'rgba(20,17,13,0.75)';
+      ctx.fillRect(prc.x, prc.y, prc.w, prc.h);
+      ctx.strokeStyle = P.ui.frame; ctx.lineWidth = 1;
+      ctx.strokeRect(prc.x, prc.y, prc.w, prc.h);
+      ctx.textAlign = 'left';
+      ctx.font = '12px "Inter","IBM Plex Sans",system-ui,sans-serif';
+      ctx.fillStyle = potions > 0 ? P.blood.bright : P.ui.textDim;
+      ctx.fillText('Зелья ' + potions + '/' + beltMax, prc.x + 8, prc.y + 17);
+      ctx.font = '10px "Inter","IBM Plex Sans",system-ui,sans-serif';
+      ctx.fillStyle = P.ui.textDim;
+      ctx.fillText('Q / клик — выпить', prc.x + 8, prc.y + 31);
       // M2-03: статусы героя (яд паука / поджог саламандры)
       if (sim.player && ((sim.player.poisonT || 0) > 0 || (sim.player.burnT || 0) > 0)) {
         var stTxt = [];
@@ -1340,7 +1421,8 @@
       pickTile: pickTile,
       getCam: function () { return cam; },
       project: project,
-      abilityRect: abilityRect
+      abilityRect: abilityRect,
+      potionRect: potionRect
     };
   }
 

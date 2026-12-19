@@ -11,6 +11,10 @@
     healFraction: 0.35     // частичное лечение при возврате в хаб — черновик (decision-log)
   };
 
+  // M2-04: зоны хаба (specs/hub-mezhumirye.md): алтарь — центральный костёр (клетка blocked),
+  // могила — прямоугольник 1×2 у дальнего края (рядом с порталом).
+  var HUB = { altar: { x: 12, y: 8 }, graveZone: [{ x: 18, y: 7 }, { x: 18, y: 8 }] };
+
   function levelSeed(runSeed, portal, visit) {
     return String(runSeed) + ':p' + portal + ':v' + visit;
   }
@@ -24,7 +28,11 @@
   function freshRecords() { return { best: null, runs: 0 }; }
 
   function freshHero() {
-    return { classId: 'warrior', level: 1, xp: 0, gold: 0, equipment: { weapon: null, armor: null, amulet: null } };
+    return { classId: 'warrior', level: 1, xp: 0, gold: 0, potions: 0, equipment: { weapon: null, armor: null, amulet: null } };
+  }
+
+  function beltMaxOf() {
+    return (Magic.Economy && Magic.Economy.CONFIG) ? Magic.Economy.CONFIG.BELT_MAX : 3;
   }
 
   function normalizeHero(h) {
@@ -36,6 +44,8 @@
     }
     out.level = Magic.Classes.levelFromXp(out.xp);
     if (!isInt(out.gold) || out.gold < 0) out.gold = 0;
+    // M2-04: пояс зелий (0..BELT_MAX); старый профиль без поля получает пустой пояс
+    out.potions = (isInt(out.potions) && out.potions >= 0) ? Math.min(beltMaxOf(), out.potions) : 0;
     if (!out.equipment || typeof out.equipment !== 'object') out.equipment = { weapon: null, armor: null, amulet: null };
     var slots = ['weapon', 'armor', 'amulet'];
     for (var i = 0; i < slots.length; i++) if (!(slots[i] in out.equipment)) out.equipment[slots[i]] = null;
@@ -43,6 +53,19 @@
   }
 
   function isInt(v) { return typeof v === 'number' && isFinite(v) && Math.floor(v) === v; }
+
+  // M2-04: могила — { portal, equipment:{weapon,armor,amulet} } | null.
+  function normalizeGrave(g) {
+    if (!g || typeof g !== 'object' || Array.isArray(g)) return null;
+    if (!isInt(g.portal) || g.portal < 1) return null;
+    if (!g.equipment || typeof g.equipment !== 'object') return null;
+    var slots = ['weapon', 'armor', 'amulet'], eq = { weapon: null, armor: null, amulet: null }, any = false;
+    for (var i = 0; i < slots.length; i++) {
+      var it = g.equipment[slots[i]];
+      if (it && typeof it === 'object') { eq[slots[i]] = JSON.parse(JSON.stringify(it)); any = true; }
+    }
+    return any ? { portal: g.portal, equipment: eq } : null;
+  }
 
   function create(runSeed, opts) {
     opts = opts || {};
@@ -59,6 +82,7 @@
     // --- M2-02: classId, level, xp; выбор класса при новой игре переопределяет classId ---
     var hero = normalizeHero(opts.hero);
     if (typeof opts.classId === 'string' && Magic.Classes.isClass(opts.classId)) hero.classId = opts.classId;
+    var grave = normalizeGrave(opts.grave);
     function heroMaxHp() { return Magic.Classes.maxHp(hero.classId, hero.level); }
     var maxHp = heroMaxHp();
     var startHp = (typeof opts.hp === 'number') ? opts.hp : maxHp;
@@ -77,6 +101,7 @@
       recordBeaten: false, // текущий забег побил рекорд (золотая пометка на экране победы)
       records: records,    // прогресс рекордов: { best: {portals,timeSec,kills}|null, runs }
       hero: hero,          // M2-01/M2-02: { classId, level, xp, gold, equipment }
+      grave: grave,        // M2-04: { portal, equipment } | null — вещи, оставленные на могиле при гибели
       lastLoot: null,      // M2-01: результат последнего запечатывания (для UI/тестов)
       events: [],
       time: 0,
@@ -103,8 +128,12 @@
 
     function buildHub() {
       var map = Magic.ProcGen.generateHub(run.seed + ':hub');
-      return Magic.Sim.createRun(map.seed, { map: map, noCore: true, hub: true, hp: run.playerHp, mods: heroMods(),
+      var hub = Magic.Sim.createRun(map.seed, { map: map, noCore: true, hub: true, hp: run.playerHp, mods: heroMods(),
         classId: hero.classId, level: hero.level, xp: hero.xp });
+      hub.altar = HUB.altar;             // M2-04: костёр-алтарь (клетка blocked, взаимодействие с соседней)
+      hub.graveZone = HUB.graveZone;     // M2-04: зона могилы 1×2 у портала
+      hub.grave = run.grave || null;     // M2-04: маркер/вещи могилы для рендера
+      return hub;
     }
 
     // Бонусы надетой экипировки (урон/броня/крит) → в sim.
@@ -124,6 +153,20 @@
       if (!run.level) return false;
       var p = run.level.player, e = run.level.map.entry;
       return p.x === e.x && p.y === e.y;
+    };
+    // M2-04: герой рядом с костром-алтарём (клетка алтаря — препятствие) / стоит в зоне могилы.
+    run.atAltar = function () {
+      if (run.state !== 'hub' || !run.hub) return false;
+      var p = run.hub.player;
+      return Math.abs(p.x - HUB.altar.x) + Math.abs(p.y - HUB.altar.y) <= 1;
+    };
+    run.atGrave = function () {
+      if (run.state !== 'hub' || !run.hub) return false;
+      var p = run.hub.player;
+      for (var i = 0; i < HUB.graveZone.length; i++) {
+        if (p.x === HUB.graveZone[i].x && p.y === HUB.graveZone[i].y) return true;
+      }
+      return false;
     };
 
     run.enterPortal = function () {
@@ -177,6 +220,22 @@
       var xp = run.level.stats.xp || 0;
       run.level.stats.xp = 0;
       if (xp > 0) grantXp(xp);
+    }
+
+    // M2-04: смерть оставляет НАДЕТОЕ снаряжение на могиле у портала гибели.
+    // Смерть без вещей существующую могилу не трогает. true — могила поставлена/заменена.
+    function dropEquipmentToGrave() {
+      if (!run.hero.equipment) run.hero.equipment = { weapon: null, armor: null, amulet: null };
+      var eq = run.hero.equipment;
+      var slots = ['weapon', 'armor', 'amulet'], dropped = { weapon: null, armor: null, amulet: null }, n = 0;
+      for (var i = 0; i < slots.length; i++) {
+        var it = eq[slots[i]];
+        if (it) { dropped[slots[i]] = it; eq[slots[i]] = null; n++; }
+      }
+      if (!n) return false;
+      run.grave = { portal: run.portal, equipment: dropped };
+      run.log('graveCreated', { portal: run.portal, items: n });
+      return true;
     }
 
     // Рекорд лучшего забега: больше запечатанных порталов; при равенстве — меньше время;
@@ -244,6 +303,67 @@
       notifySave();            // автосохранение: портал запечатан
     }
 
+    // M2-04: покупка зелья у алтаря (в хабе). Автосохранение после покупки.
+    run.buyPotion = function () {
+      if (run.state !== 'hub') return { ok: false, reason: 'notHub' };
+      var res = Magic.Economy.buyPotion(run.hero);
+      if (res.ok) {
+        run.log('potionBought', { price: res.price, gold: run.hero.gold, potions: run.hero.potions });
+        notifySave();
+      }
+      return res;
+    };
+
+    // M2-04: выпить зелье (хаб или уровень; живому; при полном HP зелье не тратится).
+    run.usePotion = function () {
+      if (run.state !== 'hub' && run.state !== 'level') return { ok: false, reason: 'state' };
+      var scene = run.scene;
+      if (!scene || !scene.player) return { ok: false, reason: 'noScene' };
+      var p = scene.player;
+      if (p.state === 'dead' || p.state === 'dying') return { ok: false, reason: 'dead' };
+      var res = Magic.Economy.usePotion(run.hero, p.hp, p.maxHp);
+      if (!res.ok) return res;
+      p.hp = Math.min(p.maxHp, res.hp);
+      run.playerHp = p.hp;
+      run.log('potionUsed', { healed: res.healed, hp: p.hp, left: run.hero.potions });
+      notifySave();
+      return res;
+    };
+
+    // M2-04: забрать вещи с могилы — только в хабе и после повторного дохода до портала гибели.
+    // Возврат по правилу автоэкипировки: лучший предмет в слоте надевается, лишнее → золото.
+    run.reclaimGrave = function () {
+      if (run.state !== 'hub') return { ok: false, reason: 'notHub' };
+      if (!run.grave) return { ok: false, reason: 'noGrave' };
+      if (run.portal < run.grave.portal) return { ok: false, reason: 'locked', portal: run.grave.portal };
+      var g = run.grave, L = Magic.Loot;
+      if (!run.hero.equipment) run.hero.equipment = { weapon: null, armor: null, amulet: null };
+      var out = { ok: true, returned: 0, salvaged: 0, gold: 0 };
+      var slots = ['weapon', 'armor', 'amulet'];
+      for (var i = 0; i < slots.length; i++) {
+        var slot = slots[i], item = g.equipment[slot];
+        if (!item) continue;
+        var cur = run.hero.equipment[slot] || null;
+        if (!cur || (L && L.isBetter && L.isBetter(item, cur))) {
+          if (cur) {
+            var sv = L.salvageValue(cur);
+            run.hero.gold = (isInt(run.hero.gold) ? run.hero.gold : 0) + sv;
+            out.gold += sv; out.salvaged++;
+          }
+          run.hero.equipment[slot] = item; out.returned++;
+        } else {
+          var sv2 = L.salvageValue(item);
+          run.hero.gold = (isInt(run.hero.gold) ? run.hero.gold : 0) + sv2;
+          out.gold += sv2; out.salvaged++;
+        }
+      }
+      run.grave = null;
+      if (run.hub) run.hub.grave = null;
+      run.log('graveLooted', { portal: g.portal, returned: out.returned, salvaged: out.salvaged, gold: out.gold });
+      notifySave();
+      return out;
+    };
+
     run.tick = function (dt) {
       if (run.state === 'victory') return;   // победа терминальна: счёт/события заморожены
       run.time += dt;
@@ -260,8 +380,9 @@
           // правила смерти GDD: возврат к порталу №1, прогресс порталов сброшен
           addLevelKills();
           addLevelXp();
+          dropEquipmentToGrave();   // M2-04: надетое снаряжение остаётся на могиле у портала гибели
           run.state = 'dead';
-          run.log('runDied', { portal: run.portal });
+          run.log('runDied', { portal: run.portal, grave: !!run.grave });
           notifySave();     // автосохранение: гибель (факт смерти не откатывается после перезагрузки)
         }
       }
@@ -278,6 +399,7 @@
       run.scene = run.hub;
       run.state = 'hub';
       run.log('runRevived', { portal: 1 });
+      notifySave();     // M2-04: revive фиксируем (уровень/золото/зелья/могила в актуальном снимке)
       return true;
     };
 
@@ -313,5 +435,5 @@
     };
   }
 
-  Magic.Run = { create: create, levelSeed: levelSeed, CONFIG: RUN, difficulty: difficulty, victoryStats: victoryStats };
+  Magic.Run = { create: create, levelSeed: levelSeed, CONFIG: RUN, HUB: HUB, difficulty: difficulty, victoryStats: victoryStats };
 })(typeof globalThis !== 'undefined' ? globalThis : this);

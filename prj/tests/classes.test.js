@@ -1,5 +1,5 @@
 /* Проверки M2-02: 3 класса × 3 действия, ресурсы (Ярость/Мана), опыт/уровень,
-   сохранение класса и прогресса (сейв v5), детерминизм.
+   сохранение класса и прогресса (сейв v6), детерминизм.
    Запуск: node prj/tests/classes.test.js */
 'use strict';
 require('../js/rng.js');
@@ -7,6 +7,7 @@ require('../js/procgen.js');
 require('../js/classes.js');
 require('../js/sim.js');
 require('../js/loot.js');
+require('../js/economy.js');
 require('../js/run.js');
 require('../js/save.js');
 var Magic = globalThis.Magic;
@@ -514,26 +515,26 @@ function rowArena(seed, opts, offset) {
     r5.hub.player.maxHp === 82, 'hp=' + r5.hub.player.maxHp);
 })();
 
-// ============ 8. Сейв v5: класс и опыт; миграция v4→v5 ============
+// ============ 8. Сейв v6: класс и опыт; миграция v4→v6 ============
 (function () {
   var run = Run.create('m202-save-mage', { classId: 'mage' });
   run.hero.xp = 60; run.hero.level = C.levelFromXp(60);
   run.hero.gold = 9;
   run.hero.equipment.weapon = { slot: 'weapon', rarity: 'magic', name: 'Тесак', portal: 1, value: 3 };
   var snap = Save.snapshot(run, 1234);
-  check('снимок v5: schema 5, hero.classId=mage, xp=60, level=2, maxHp=82',
-    snap.schema === 5 && Save.SCHEMA === 5 && snap.hero.classId === 'mage' && snap.hero.xp === 60 &&
+  check('снимок v6: schema 6, hero.classId=mage, xp=60, level=2, maxHp=82',
+    snap.schema === 6 && Save.SCHEMA === 6 && snap.hero.classId === 'mage' && snap.hero.xp === 60 &&
     snap.hero.level === 2 && snap.hero.maxHp === 82, JSON.stringify(snap.hero));
-  check('validate(snapshot) v5 без ошибок', Save.validate(snap).length === 0, Save.validate(snap).join(','));
+  check('validate(snapshot) v6 без ошибок', Save.validate(snap).length === 0, Save.validate(snap).join(','));
   var mem = (function () { var m = {}; return { getItem: function (k) { return Object.prototype.hasOwnProperty.call(m, k) ? m[k] : null; },
     setItem: function (k, v) { m[k] = String(v); }, dump: function () { return m; } }; })();
   var w = Save.write(mem, run, 1234);
   var l = Save.load(mem);
-  check('save v5 round-trip: ok, класс/опыт/золото/экипировка на месте', w.ok && l.status === 'ok' &&
+  check('save v6 round-trip: ok, класс/опыт/золото/экипировка на месте', w.ok && l.status === 'ok' &&
     l.save.hero.classId === 'mage' && l.save.hero.xp === 60 && l.save.hero.level === 2 && l.save.hero.gold === 9 &&
     l.save.hero.equipment.weapon && l.save.hero.equipment.weapon.name === 'Тесак');
   var rr = Save.restore(l.save);
-  check('restore v5: герой Маг 2 ур., xp 60', rr.hero.classId === 'mage' && rr.hero.level === 2 && rr.hero.xp === 60 &&
+  check('restore v6: герой Маг 2 ур., xp 60', rr.hero.classId === 'mage' && rr.hero.level === 2 && rr.hero.xp === 60 &&
     rr.hub.player.classId === 'mage' && rr.hub.player.maxHp === 82);
   rr.enterPortal();
   check('после restore: вход в портал с классом Маг (Мана 100, maxHp 82, урон 22)',
@@ -550,7 +551,7 @@ function rowArena(seed, opts, offset) {
   bad = JSON.parse(JSON.stringify(snap)); bad.hero.level = 5;
   check('validate отклоняет level, не соответствующий xp', Save.validate(bad).indexOf('hero.level') >= 0);
 
-  // Миграция v4 → v5
+  // Миграция v4 → v6
   var v4 = {
     format: Save.FORMAT, schema: 4, savedAt: 1700000000000,
     hero: { classId: 'warrior', level: 2, hp: 55, maxHp: 100, gold: 12,
@@ -564,18 +565,18 @@ function rowArena(seed, opts, offset) {
     setItem: function (k, v) { m[k] = String(v); }, dump: function () { return m; } }; })();
   st.setItem(Save.KEY, rawV4);
   var lv4 = Save.load(st);
-  check('v4→v5: status ok, migratedFrom=4, schema=5', lv4.status === 'ok' && lv4.migratedFrom === 4 && lv4.save.schema === 5,
+  check('v4→v6: status ok, migratedFrom=4, schema=6', lv4.status === 'ok' && lv4.migratedFrom === 4 && lv4.save.schema === 6,
     'status=' + lv4.status + ' from=' + lv4.migratedFrom + ' err=' + (lv4.errors || []).join(','));
-  check('v4→v5: уровень 2 → xp=60, maxHp=110; золото/экипировка/класс перенесены',
+  check('v4→v6: уровень 2 → xp=60, maxHp=110; золото/экипировка/класс перенесены',
     lv4.save.hero.level === 2 && lv4.save.hero.xp === 60 && lv4.save.hero.maxHp === 110 &&
     lv4.save.hero.gold === 12 && lv4.save.hero.equipment.weapon.name === 'Тесак' && lv4.save.hero.classId === 'warrior');
-  check('v4→v5: сырой v4 в magic.save.backup, основной ключ переписан в v5',
-    st.getItem(Save.BACKUP_KEY) === rawV4 && JSON.parse(st.getItem(Save.KEY)).schema === 5);
+  check('v4→v6: сырой v4 в magic.save.backup, основной ключ переписан в v6',
+    st.getItem(Save.BACKUP_KEY) === rawV4 && JSON.parse(st.getItem(Save.KEY)).schema === 6);
   var rest4 = Save.restore(lv4.save);
-  check('v4→v5 restore: герой 2 ур., xp 60, hp 55, хаб с maxHp 110',
+  check('v4→v6 restore: герой 2 ур., xp 60, hp 55, хаб с maxHp 110',
     rest4.hero.level === 2 && rest4.hero.xp === 60 && rest4.playerHp === 55 && rest4.hub.player.maxHp === 110);
   var again = Save.load(st);
-  check('v4→v5: повторная загрузка — ok без миграции', again.status === 'ok' && !again.migratedFrom && again.save.schema === 5);
+  check('v4→v6: повторная загрузка — ok без миграции', again.status === 'ok' && !again.migratedFrom && again.save.schema === 6);
 
   // v4 с неизвестным классом → по умолчанию Воин
   var badClass = JSON.parse(rawV4); badClass.hero.classId = 'paladin';
@@ -583,7 +584,7 @@ function rowArena(seed, opts, offset) {
     setItem: function (k, v) { m[k] = String(v); } }; })();
   st2.setItem(Save.KEY, JSON.stringify(badClass));
   var lv5 = Save.load(st2);
-  check('v4→v5: неизвестный класс → Воин по умолчанию', lv5.status === 'ok' && lv5.save.hero.classId === 'warrior');
+  check('v4→v6: неизвестный класс → Воин по умолчанию', lv5.status === 'ok' && lv5.save.hero.classId === 'warrior');
 
   // v4 с классом Маг (теоретический старый сейв) — класс сохраняется, maxHp пересчитан
   var mageV4 = JSON.parse(rawV4); mageV4.hero.classId = 'mage'; mageV4.hero.level = 1; mageV4.hero.hp = 60; mageV4.hero.maxHp = 100;
@@ -591,7 +592,7 @@ function rowArena(seed, opts, offset) {
     setItem: function (k, v) { m[k] = String(v); } }; })();
   st3.setItem(Save.KEY, JSON.stringify(mageV4));
   var lvm = Save.load(st3);
-  check('v4→v5: класс mage сохраняется, xp 0, maxHp 75 (по классу)', lvm.status === 'ok' &&
+  check('v4→v6: класс mage сохраняется, xp 0, maxHp 75 (по классу)', lvm.status === 'ok' &&
     lvm.save.hero.classId === 'mage' && lvm.save.hero.xp === 0 && lvm.save.hero.maxHp === 75 && lvm.save.hero.hp === 60);
 })();
 
