@@ -5,6 +5,7 @@
 'use strict';
 require('../js/rng.js');
 require('../js/procgen.js');
+require('../js/classes.js');
 require('../js/sim.js');
 require('../js/loot.js');
 require('../js/run.js');
@@ -321,8 +322,8 @@ function bestOf(items, slot) {
   enterPortalViaWalk(run);
   sealCurrentPortal(run);
   var l = Save.load(storage);
-  check('автосейв после запечатывания: schema 4, hero.gold/equipment записаны',
-    l.status === 'ok' && l.save.schema === 4 && l.save.hero.gold === run.hero.gold &&
+  check('автосейв после запечатывания: schema 5, hero.gold/equipment записаны',
+    l.status === 'ok' && l.save.schema === 5 && l.save.hero.gold === run.hero.gold &&
     JSON.stringify(l.save.hero.equipment) === JSON.stringify(run.hero.equipment),
     JSON.stringify(l.save.hero));
   var restored = Save.restore(l.save);

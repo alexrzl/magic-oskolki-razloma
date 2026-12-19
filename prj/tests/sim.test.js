@@ -3,6 +3,7 @@
 'use strict';
 require('../js/rng.js');
 require('../js/procgen.js');
+require('../js/classes.js');
 require('../js/sim.js');
 var Magic = globalThis.Magic;
 var Sim = Magic.Sim;

@@ -10,7 +10,7 @@
     var ui = { fps: 60, dt: 1 / 60, paused: false, overlay: null, deathShownAt: null,
                victoryShownAt: null,
                portal: 1, sealed: 0, totalPortals: Magic.Run.CONFIG.totalPortals, hint: null,
-               mode: 'game', notice: null, titleInfo: null };
+               mode: 'game', notice: null, titleInfo: null, selectedClass: 'warrior' };
     var seedPinned = null;
     try {
       var q = new URLSearchParams(global.location.search);
@@ -30,11 +30,17 @@
     }
 
     var run = null;
+    var hasProfile = false;   // M2-02: есть ли профиль героя (сейв) для переноса в новый забег
     var lastScene = null;
-    function startRun() {
-      var rec = (run && run.records) ? run.records : Magic.Save.emptyRecords();
-      var heroPrev = (run && run.hero) ? run.hero : null;   // M2-01: золото/экипировка переносятся
-      run = Magic.Run.create(newSeed(), { records: rec, hero: heroPrev });
+    function startRun(classId) {
+      var carry = hasProfile && run;
+      var rec = carry ? run.records : Magic.Save.emptyRecords();
+      var heroPrev = carry ? run.hero : null;   // M2-01: золото/экипировка переносятся
+      var cls = (typeof classId === 'string' && Magic.Classes.isClass(classId)) ? classId
+        : (heroPrev && heroPrev.classId) || ui.selectedClass || 'warrior';
+      run = Magic.Run.create(newSeed(), { records: rec, hero: heroPrev, classId: cls });
+      hasProfile = true;
+      ui.selectedClass = cls;
       Magic.Save.attach(run, storage);       // автосейв в контрольных точках run.js
       lastScene = run.scene;
       ui.paused = false;
@@ -48,11 +54,13 @@
     }
 
     function infoFromRun(r) {
-      return { sealed: r.sealed, portal: r.portal, time: r.time, state: r.state, infinite: !!r.infinite, records: r.records };
+      return { sealed: r.sealed, portal: r.portal, time: r.time, state: r.state, infinite: !!r.infinite, records: r.records,
+               classId: r.hero.classId, level: r.hero.level, xp: r.hero.xp };
     }
     function infoFromSave(save) {
       return { sealed: save.run.sealed, portal: save.run.portal, time: save.run.time, state: save.run.state,
-               infinite: !!save.run.infinite, records: save.records };
+               infinite: !!save.run.infinite, records: save.records,
+               classId: save.hero.classId, level: save.hero.level, xp: save.hero.xp };
     }
     function continueSaved() {
       if (ui.mode !== 'title') return;
@@ -61,6 +69,22 @@
       ui.deathShownAt = null;
       ui.victoryShownAt = null;
       mousePath = null;
+    }
+    // M2-02: выбор класса для нового забега (кнопки на стартовом экране / клавиши 1–3)
+    function selectClass(id) {
+      if (!Magic.Classes.isClass(id)) return false;
+      ui.selectedClass = id;
+      return true;
+    }
+    // M2-02: из паузы «Новый забег» открывает стартовый экран с выбором класса.
+    function openTitleFromPause() {
+      if (!run) return false;
+      ui.paused = false;
+      ui.mode = 'title';
+      ui.titleInfo = infoFromRun(run);
+      ui.selectedClass = run.hero.classId;
+      mousePath = null;
+      return true;
     }
     // «Бесконечный режим» с экрана победы: тот же забег продолжается с портала №6.
     function startInfinite() {
@@ -78,6 +102,7 @@
         ui.titleInfo = infoFromRun(run);
         ui.mode = 'title';
         ui.paused = false;
+        ui.selectedClass = run.hero.classId;
         mousePath = null;
         note('Сохранено', 3);
         return true;
@@ -89,19 +114,28 @@
     // ---- старт: валидный сейв → экран продолжения; нет/битый/недоступно → новая игра + сообщение ----
     var loaded = Magic.Save.load(storage);
     if (loaded.status === 'ok') {
+      hasProfile = true;
       run = Magic.Save.restore(loaded.save);
       Magic.Save.attach(run, storage);
       lastScene = run.scene || run.hub || null;
       ui.mode = 'title';
       ui.titleInfo = infoFromSave(loaded.save);
+      ui.selectedClass = run.hero.classId;
       if (loaded.migratedFrom) note('Сохранение прошлой версии перенесено', 5);
     } else {
-      startRun();
+      // M2-02: без сейва — стартовый экран выбора класса. run здесь только фон (не сохраняется,
+      // профиль не переносится: hasProfile=false → startRun начнёт с чистого профиля).
+      run = Magic.Run.create(newSeed(), { records: Magic.Save.emptyRecords() });
+      lastScene = run.scene || run.hub || null;
+      ui.mode = 'title';
+      ui.titleInfo = null;
+      ui.selectedClass = 'warrior';
       if (loaded.status === 'corrupt') note('Сохранение повреждено — начата новая игра', 8);
       else if (loaded.status === 'unavailable') note('Хранилище недоступно — игра пойдёт без сохранения', 8);
     }
     global.__magic = {
       get run() { return run; }, ui: ui, startRun: startRun, render: render,
+      selectClass: selectClass,
       continueSaved: continueSaved, saveAndExit: saveAndExit, startInfinite: startInfinite,
       save: {
         load: function () { return Magic.Save.load(storage); },
@@ -148,7 +182,15 @@
     }
     document.addEventListener('keydown', function (ev) {
       if (ui.mode === 'title') {
-        if (ev.code === 'Enter') { ev.preventDefault(); continueSaved(); }
+        if (ev.code === 'Enter') {
+          ev.preventDefault();
+          if (ui.titleInfo) continueSaved(); else startRun(ui.selectedClass);
+        } else if (ev.code === 'Digit1' || ev.code === 'Digit2' || ev.code === 'Digit3') {
+          selectClass(Magic.Classes.CLASS_IDS[Number(ev.code.slice(-1)) - 1]);
+          ev.preventDefault();
+        } else if (ev.code === 'Escape') {
+          if (ui.titleInfo) continueSaved();
+        }
         return;
       }
       if (ev.code === 'Escape') {
@@ -167,6 +209,10 @@
       // одно нажатие = один шаг на клетку; автоповтор клавиши игнорируется
       if (MOVE_KEYS[ev.code]) { if (!ev.repeat) scene.inputMove(MOVE_KEYS[ev.code][0], MOVE_KEYS[ev.code][1]); ev.preventDefault(); }
       if (ev.code === 'Space') { if (!scene.hub) scene.inputAttack(); ev.preventDefault(); }
+      if (ev.code === 'Digit1' || ev.code === 'Digit2' || ev.code === 'Digit3') {
+        if (!scene.hub) scene.useAbility(Number(ev.code.slice(-1)) - 1);
+        ev.preventDefault();
+      }
       if (ev.code === 'Equal' || ev.code === 'Minus') {
         var c = render.getCam();
         c.zoom = Math.max(1, Math.min(2, c.zoom + (ev.code === 'Equal' ? 1 : -1)));
@@ -177,8 +223,13 @@
     canvas.addEventListener('mousedown', function (ev) {
       if (ev.button !== 0) return;
       if (ui.mode === 'title') {
-        if (hitTitleContinue(ev.clientX, ev.clientY)) continueSaved();
-        else if (hitTitleNew(ev.clientX, ev.clientY)) startRun();
+        for (var tci = 0; tci < Magic.Classes.CLASS_IDS.length; tci++) {
+          if (inRect(ev.clientX, ev.clientY, titleClassRect(tci))) { selectClass(Magic.Classes.CLASS_IDS[tci]); return; }
+        }
+        if (ui.titleInfo) {
+          if (hitTitleContinue(ev.clientX, ev.clientY)) continueSaved();
+          else if (hitTitleNew(ev.clientX, ev.clientY)) startRun(ui.selectedClass);
+        } else if (inRect(ev.clientX, ev.clientY, titleStartRect())) startRun(ui.selectedClass);
         return;
       }
       if (ui.overlay === 'death') {
@@ -192,11 +243,17 @@
       }
       if (ui.overlay === 'pause') {
         if (hitResume(ev.clientX, ev.clientY)) ui.paused = false;
-        else if (hitMenu(ev.clientX, ev.clientY)) startRun();
+        else if (hitMenu(ev.clientX, ev.clientY)) openTitleFromPause();
         else if (run.state === 'hub' && hitSaveExit(ev.clientX, ev.clientY)) saveAndExit();
         return;
       }
       var scene = run.scene;
+      // M2-02: клик по слоту способности HUD (низ по центру)
+      if (scene && !scene.hub) {
+        for (var ai = 0; ai < 3; ai++) {
+          if (inRect(ev.clientX, ev.clientY, render.abilityRect(ai))) { scene.useAbility(ai); return; }
+        }
+      }
       if (!scene || (scene.state !== 'playing' && scene.state !== 'sealing')) return;
       var t = render.pickTile(ev.clientX, ev.clientY);
       var tx = t.x, ty = t.y;
@@ -230,6 +287,12 @@
     function titleRect() { var pw = 520, ph = 310; return { x: (W() - pw) / 2, y: (H() - ph) / 2, w: pw, h: ph }; }
     function titleContinueRect() { var r = titleRect(); return { x: r.x + r.w / 2 - 200, y: r.y + r.h - 56, w: 190, h: 36 }; }
     function titleNewRect() { var r = titleRect(); return { x: r.x + r.w / 2 + 10, y: r.y + r.h - 56, w: 190, h: 36 }; }
+    // M2-02: ряд выбора класса на стартовом экране и кнопка «Начать забег» (когда сейва нет)
+    function titleClassRect(i) {
+      var r = titleRect(), bw = 150, gap = 8, total = bw * 3 + gap * 2;
+      return { x: r.x + (r.w - total) / 2 + i * (bw + gap), y: r.y + 190, w: bw, h: 30 };
+    }
+    function titleStartRect() { var r = titleRect(); return { x: r.x + r.w / 2 - 105, y: r.y + r.h - 56, w: 210, h: 36 }; }
     // Экран победы — specs/screen-victory.md: панель 480×320, кнопки в ряд внизу
     function victoryRect() { var pw = 480, ph = 320; return { x: (W() - pw) / 2, y: (H() - ph) / 2, w: pw, h: ph }; }
     function victoryNewRect() { var r = victoryRect(); return { x: r.x + 24, y: r.y + r.h - 60, w: 206, h: 36 }; }
@@ -394,7 +457,8 @@
       return mm + ':' + (ss < 10 ? '0' : '') + ss;
     }
 
-    // Экран продолжения (M1-02): показывается при валидном сейве в localStorage.
+    // Стартовый экран (M2-02): выбор класса и «Начать забег» без сейва; с сейвом — сводка,
+    // «Продолжить забег» / «Новая игра» + выбор класса для нового забега.
     function drawTitle(ctx) {
       ctx.fillStyle = 'rgba(11,10,8,0.78)';
       ctx.fillRect(0, 0, W(), H());
@@ -405,32 +469,65 @@
       ctx.fillStyle = P.ui.text;
       ctx.font = '30px "PT Serif","Times New Roman",serif';
       ctx.fillText('MAGIC — Осколки Разлома', cx, r.y + 50);
+
+      var info = ui.titleInfo || null;
+      var infoClass = info ? Magic.Classes.get(info.classId) : null;
       ctx.font = '12px "Inter","IBM Plex Sans",system-ui,sans-serif';
       ctx.fillStyle = P.ui.textDim;
-      ctx.fillText('СОХРАНЁННЫЙ ЗАБЕГ', cx, r.y + 76);
+      if (info) {
+        ctx.fillText('СОХРАНЁННЫЙ ЗАБЕГ' + (infoClass ? ' · ' + infoClass.name + ' · ур. ' + info.level : ''), cx, r.y + 76);
+        ctx.font = '15px "Inter","IBM Plex Sans",system-ui,sans-serif';
+        ctx.fillStyle = P.ui.text;
+        var progTxt = info.infinite ? ('Бесконечный режим · запечатано ' + (info.sealed || 0))
+          : ('запечатано ' + (info.sealed || 0) + '/' + ui.totalPortals);
+        ctx.fillText('Время: ' + fmtTime(info.time) + ' · ' + progTxt, cx, r.y + 108);
+        var stateText;
+        if (info.state === 'dead') stateText = 'Герой погиб на портале №' + info.portal + ' · продолжить с портала №1';
+        else if (info.state === 'victory') stateText = 'Разлом запечатан · забег завершён';
+        else stateText = 'Продолжение начнётся с портала №1';
+        ctx.fillStyle = P.ui.text;
+        ctx.font = '14px "Inter","IBM Plex Sans",system-ui,sans-serif';
+        ctx.fillText(stateText, cx, r.y + 132);
+        var best = info.records && info.records.best;
+        ctx.fillStyle = P.ui.textDim;
+        ctx.font = '13px "Inter","IBM Plex Sans",system-ui,sans-serif';
+        ctx.fillText(best ? ('Лучший забег: ' + best.portals + ' порт. за ' + fmtTime(best.timeSec)) : 'Лучший забег: пока нет', cx, r.y + 156);
+      } else {
+        ctx.fillText('ВЫБОР КЛАССА', cx, r.y + 78);
+        var sc = Magic.Classes.get(ui.selectedClass) || Magic.Classes.get('warrior');
+        ctx.font = '14px "PT Serif","Times New Roman",serif';
+        ctx.fillStyle = P.ui.text;
+        ctx.fillText(sc.name + ' · ' + sc.role, cx, r.y + 112);
+        ctx.font = '12px "Inter","IBM Plex Sans",system-ui,sans-serif';
+        ctx.fillStyle = P.ui.textDim;
+        ctx.fillText(sc.desc[0], cx, r.y + 136);
+        ctx.fillText(sc.desc[1], cx, r.y + 154);
+      }
 
-      var info = ui.titleInfo || {};
-      ctx.font = '15px "Inter","IBM Plex Sans",system-ui,sans-serif';
-      ctx.fillStyle = P.ui.text;
-      var progTxt = info.infinite ? ('Бесконечный режим · запечатано ' + (info.sealed || 0))
-        : ('запечатано ' + (info.sealed || 0) + '/' + ui.totalPortals);
-      ctx.fillText('Время: ' + fmtTime(info.time) + ' · ' + progTxt, cx, r.y + 114);
+      // M2-02: ряд выбора класса. Выбранная карточка — рамка/фон цветом класса из палитры.
+      var names = { warrior: 'Воин', mage: 'Маг стихий', summoner: 'Призыватель' };
+      for (var ci = 0; ci < Magic.Classes.CLASS_IDS.length; ci++) {
+        var cid = Magic.Classes.CLASS_IDS[ci];
+        var cr = titleClassRect(ci);
+        var selected = (ui.selectedClass === cid);
+        var accent = P[Magic.Classes.get(cid).accent] || P.amber;
+        ctx.fillStyle = selected ? (accent.deep || accent.base || P.umbra.wallTop) : P.umbra.wallTop;
+        ctx.fillRect(cr.x, cr.y, cr.w, cr.h);
+        ctx.strokeStyle = selected ? (accent.light || accent.base || accent.flame || P.ui.text) : P.ui.frame;
+        ctx.lineWidth = selected ? 2 : 1;
+        ctx.strokeRect(cr.x, cr.y, cr.w, cr.h);
+        ctx.fillStyle = P.ui.text;
+        ctx.font = '13px "PT Serif","Times New Roman",serif';
+        ctx.fillText(names[cid], cr.x + cr.w / 2, cr.y + cr.h / 2 + 5);
+      }
+      ctx.lineWidth = 1;
 
-      var stateText;
-      if (info.state === 'dead') stateText = 'Герой погиб на портале №' + info.portal + ' · продолжить с портала №1';
-      else if (info.state === 'victory') stateText = 'Разлом запечатан · забег завершён';
-      else stateText = 'Продолжение начнётся с портала №1';
-      ctx.fillStyle = P.ui.text;
-      ctx.font = '14px "Inter","IBM Plex Sans",system-ui,sans-serif';
-      ctx.fillText(stateText, cx, r.y + 142);
-
-      var best = info.records && info.records.best;
-      ctx.fillStyle = P.ui.textDim;
-      ctx.font = '13px "Inter","IBM Plex Sans",system-ui,sans-serif';
-      ctx.fillText(best ? ('Лучший забег: ' + best.portals + ' порт. за ' + fmtTime(best.timeSec)) : 'Лучший забег: пока нет', cx, r.y + 172);
-
-      button(ctx, titleContinueRect(), 'Продолжить забег', inRect(mouse.x, mouse.y, titleContinueRect()));
-      button(ctx, titleNewRect(), 'Новая игра', inRect(mouse.x, mouse.y, titleNewRect()));
+      if (info) {
+        button(ctx, titleContinueRect(), 'Продолжить забег', inRect(mouse.x, mouse.y, titleContinueRect()));
+        button(ctx, titleNewRect(), 'Новая игра', inRect(mouse.x, mouse.y, titleNewRect()));
+      } else {
+        button(ctx, titleStartRect(), 'Начать забег', inRect(mouse.x, mouse.y, titleStartRect()));
+      }
     }
 
     function drawNotice(ctx) {
@@ -465,6 +562,9 @@
       ui.sealed = run.sealed;
       ui.gold = run.hero ? run.hero.gold : 0;                // M2-01: HUD золота/экипировки
       ui.equipment = run.hero ? run.hero.equipment : null;
+      ui.classId = run.hero ? run.hero.classId : 'warrior';  // M2-02: класс/уровень/опыт (HUD)
+      ui.level = run.hero ? run.hero.level : 1;
+      ui.xp = run.hero ? run.hero.xp : 0;
       if (run.lastLoot && run.lastLoot !== ui.lastLootShown) {
         ui.lastLootShown = run.lastLoot;
         var lt = run.lastLoot;
@@ -508,9 +608,9 @@
         var dpr = window.devicePixelRatio || 1;
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
         ctx.font = '12px "Inter",system-ui,sans-serif';
-        ctx.textAlign = 'right';
+        ctx.textAlign = 'center';
         ctx.fillStyle = P.ui.textDim;
-        ctx.fillText('WASD/стрелки — шаг на клетку · ЛКМ — идти к клетке / удар по смежному · E — портал · Space — атака · Esc — пауза', W() - 14, H() - 14);
+        ctx.fillText('WASD/стрелки — шаг · ЛКМ — идти/удар · E — портал · Space — атака · 1–3 — способности · Esc — пауза', W() / 2, 20);
       }
       global.requestAnimationFrame(hintLoop);
     })();

@@ -4,6 +4,7 @@
 'use strict';
 require('../js/rng.js');
 require('../js/procgen.js');
+require('../js/classes.js');
 require('../js/sim.js');
 require('../js/loot.js');
 require('../js/run.js');
